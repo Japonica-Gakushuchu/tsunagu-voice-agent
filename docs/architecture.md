@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** Proposed  
+**Status:** Phase 1 implemented; manual call validation pending
 **Updated:** 2026-08-27
 
 ## 1. Purpose
@@ -70,8 +70,11 @@ Tsunagu Voice Agentは、固定電話とAIの会話を安全に成立させ、�
 - Twilio Voice REST APIを通じた発信
 - TwiMLの生成
 - webhookの `X-Twilio-Signature` 検証
+- Media Stream WebSocket upgradeの `X-Twilio-Signature` 検証
 - 発信先allowlist、時間帯、試行回数のガード
 - `CallSid` を内部IDへ直接露出しないマッピング
+
+Phase 1では着信だけを実装します。Voice webhookの署名検証に成功し、`From`がallowlistへ完全一致した場合だけ、opaqueな内部session IDを作ります。Media Streamは`PUBLIC_BASE_URL`と固定pathから生成した完全な`wss://` URLでupgrade署名を検証し、成功後にだけsessionをclaimします。proxyのHost headerは検証URLへ使用しません。Twilio Provider IDや電話番号はevent・application logへ出しません。アウトバウンド発信と自動再発信は未実装です。
 
 ### 4.2 Media Bridge
 
@@ -82,6 +85,17 @@ Tsunagu Voice Agentは、固定電話とAIの会話を安全に成立させ、�
 - backpressure、切断、タイムアウト、最大通話時間の処理
 
 Twilio側の音声形式やRealtime側の対応形式はProvider Adapter内へ閉じ込めます。変換が必要な場合も、会話・Safetyロジックへ音声形式の知識を漏らしません。
+
+Phase 1の第一経路は、Twilioの`audio/x-mulaw` 8kHzとOpenAIの`audio/pcmu`をBase64のまま中継します。OpenAI固有のWebSocket URL、`session.update`、`input_audio_buffer.append`、`response.output_audio.delta`はOpenAI Adapter内に限定します。Media Bridgeが扱うProvider eventはoutput audio、発話開始、response終了、provider error / disconnectだけです。
+
+状態Machineは次の正常経路を持ちます。
+
+```text
+created -> webhook_validated -> stream_requested -> stream_connected
+        -> realtime_connecting -> active -> completed
+```
+
+不正遷移は例外として拒否し、Provider / WebSocket切断は`failed`または`incomplete`の`call.completed.v1`へ収束します。最大通話時間はVoice webhookでsessionを作った時刻から計算する絶対deadlineで、Realtime接続待ちも含みます。deadlineではlistenerとbufferを解放してProviderとWebSocketを閉じ、registry削除と完了通知を一度だけ行います。Twilioは`<Connect>`後の固定終了案内へ進み、再接続・再発信は行いません。
 
 ### 4.3 Conversation Orchestrator
 
@@ -284,6 +298,10 @@ Voice Agentは家族画面やPush通知を直接操作しません。Outboxへ `
 - notification candidateの家族側API契約
 - PoCのホスティング、データ所在地、秘密情報管理
 - Media StreamsからSIP directへ移行する判断条件
+- `call.completed.v1`を家族側へ渡すtransportと、`subject_id`を解決する境界
+- Twilio Media Streamのone-time session claimに加えてedge/network制約を導入するか
+- Twilio `mark`を使った実再生位置とOpenAI conversation truncationの精密な同期方法
+- 日本語電話でのSemantic VAD設定、voice、model aliasの実測結果
 
 これらは決定前にADRを追加します。
 
@@ -294,4 +312,3 @@ Voice Agentは家族画面やPush通知を直接操作しません。Outboxへ `
 - [Twilio Media Streams overview](https://www.twilio.com/docs/voice/media-streams)
 - [Twilio Media Streams WebSocket messages](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
 - [Twilio `<Stream>` TwiML reference](https://www.twilio.com/docs/voice/twiml/stream)
-

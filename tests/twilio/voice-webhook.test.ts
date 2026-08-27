@@ -1,0 +1,92 @@
+import twilio from "twilio";
+import { afterEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+
+import { CallSessionRegistry } from "../../apps/voice-gateway/src/call/session-registry.js";
+import { buildVoiceGateway } from "../../apps/voice-gateway/src/server.js";
+import { TWILIO_VOICE_WEBHOOK_PATH } from "../../apps/voice-gateway/src/twilio/voice-webhook.js";
+import { createTestConfig } from "../helpers/test-config.js";
+
+describe("Twilio voice webhook", () => {
+  let app: FastifyInstance | undefined;
+
+  afterEach(async () => {
+    await app?.close();
+  });
+
+  it("rejects an invalid signature before creating a call session", async () => {
+    const config = createTestConfig();
+    const sessions = new CallSessionRegistry();
+    app = await buildVoiceGateway(config, { sessions });
+
+    const response = await app.inject({
+      method: "POST",
+      url: TWILIO_VOICE_WEBHOOK_PATH,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-twilio-signature": "invalid-signature",
+      },
+      payload: new URLSearchParams({ From: "+815000000001" }).toString(),
+    });
+
+    expect(response.statusCode).toBe(401);
+    expect(sessions.size).toBe(0);
+  });
+
+  it("rejects an allowlist-external caller with a valid signature", async () => {
+    const config = createTestConfig();
+    const sessions = new CallSessionRegistry();
+    app = await buildVoiceGateway(config, { sessions });
+    const parameters = { From: "+815000000002" };
+    const signature = twilio.getExpectedTwilioSignature(
+      config.twilioAuthToken,
+      `${config.publicBaseUrl}${TWILIO_VOICE_WEBHOOK_PATH}`,
+      parameters,
+    );
+
+    const response = await app.inject({
+      method: "POST",
+      url: TWILIO_VOICE_WEBHOOK_PATH,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-twilio-signature": signature,
+      },
+      payload: new URLSearchParams(parameters).toString(),
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(sessions.size).toBe(0);
+  });
+
+  it("returns AI disclosure and a bidirectional Connect Stream for an allowed caller", async () => {
+    const config = createTestConfig();
+    const sessions = new CallSessionRegistry();
+    app = await buildVoiceGateway(config, { sessions });
+    const parameters = { From: "+815000000001" };
+    const signature = twilio.getExpectedTwilioSignature(
+      config.twilioAuthToken,
+      `${config.publicBaseUrl}${TWILIO_VOICE_WEBHOOK_PATH}`,
+      parameters,
+    );
+
+    const response = await app.inject({
+      method: "POST",
+      url: TWILIO_VOICE_WEBHOOK_PATH,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-twilio-signature": signature,
+      },
+      payload: new URLSearchParams(parameters).toString(),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toContain("text/xml");
+    expect(response.body).toContain("つなぐAIとの会話です");
+    expect(response.body).toContain("<Connect>");
+    expect(response.body).toContain(
+      '<Stream url="wss://voice.example.test/v1/twilio/media-stream">',
+    );
+    expect(response.body).toContain("接続を終了します");
+    expect(sessions.size).toBe(1);
+  });
+});

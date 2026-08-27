@@ -1,6 +1,7 @@
 # Roadmap
 
-**Status:** Proposed  
+**Status:** Proposed
+
 **Updated:** 2026-08-27
 
 ロードマップは「機能を全部作る順番」ではなく、危険な仮説から小さく検証する順番です。各Phaseは前のPhaseのExit Criteriaを満たしてから開始します。
@@ -17,7 +18,7 @@
 - [x] Roadmap
 - [x] リポジトリ境界とRealtime方式のADR
 - [ ] 家族側リポジトリから本リポジトリへのリンク
-- [ ] 初期イベント契約のたたき台
+- [x] 初期イベント契約のたたき台（`call.completed.v1`）
 
 ### Exit Criteria
 
@@ -40,6 +41,21 @@
 - テスト番号allowlistと費用上限
 - 生音声・全文を永続保存しないメタデータログ
 
+### Implementation Status
+
+- [x] TypeScript / Node.js Voice Gateway
+- [x] `call.completed.v1` schemaと通話状態Machine
+- [x] Twilio webhook署名検証と失敗テスト
+- [x] Media Stream WebSocket upgrade署名検証とfail-closedテスト
+- [x] テスト番号allowlist
+- [x] `<Connect><Stream>`入口とmedia / mark / clear / stop契約
+- [x] OpenAI Realtime Provider AdapterとPCMU bridge
+- [x] WebSocket / OpenAI切断時の自動再発信なしの安全終了
+- [x] Realtime接続待ちを含む絶対通話時間上限
+- [ ] 許可済み番号での手動PSTNテスト
+- [ ] barge-in、無音、最大時間、遅延、費用の実測
+- [ ] 10回の管理されたテスト記録
+
 ### Start Small
 
 1. テスト端末からTwilio番号へ着信して会話する
@@ -58,6 +74,9 @@
 
 ### Exit Criteria
 
+- Voice webhookとMedia Stream upgradeの両方でTwilio署名を検証する
+- 署名失敗時にsession claim、Media Bridge、OpenAI接続を開始しない
+- 最大通話時間がRealtime接続待ちを含む絶対deadlineとして働く
 - 10回の管理されたテストで通話開始・終了が追跡できる
 - 割り込み後に古いAI音声が再生され続けない
 - 失敗時に自動再発信しない
@@ -215,4 +234,3 @@
 - false positiveが家族の不安や通知疲れを増やす
 - 本人が会話内容の共有範囲を理解・制御できない
 - 通話コストまたは遅延が継続利用に耐えない
-

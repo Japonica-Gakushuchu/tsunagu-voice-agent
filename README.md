@@ -9,13 +9,91 @@
 
 ## 現在地
 
-**Phase 0: Design first**
+**Phase 1: Twilio × OpenAI Realtime Call PoC（実通話検証前）**
 
 - [Architecture](docs/architecture.md)
 - [Roadmap](docs/roadmap.md)
 - [ADR-0001: リポジトリ境界とRealtime接続方式](docs/adr/0001-service-boundary-and-realtime-transport.md)
 
-実装はまだ開始していません。最初の動く成果物は、許可したテスト番号だけで行う **Twilio × OpenAI Realtimeの1対1通話PoC** です。
+Node.js / TypeScriptのVoice Gateway、`call.completed.v1`、通話状態Machine、Twilio署名検証、テスト番号allowlist、双方向Media Stream入口、OpenAI Realtime Provider Adapterを実装しています。自動発信、会話解析、Baseline、通知はまだ実装していません。外部サービス設定と実通話も未実施です。
+
+## Phase 1セットアップ
+
+### 1. 前提
+
+- Node.js 20.18以降とnpm
+- Voice対応のTwilio番号
+- OpenAI API keyとRealtime APIを利用できるプロジェクト
+- ローカルの`5050`番ポートを公開できるHTTPS/WSSトンネル（ngrokなど）
+- 自分で管理し、テストに同意した発信元電話番号
+
+### 2. インストールと環境変数
+
+```bash
+npm install
+cp .env.example .env
+```
+
+`.env`へ以下を設定します。値をGit、チャット、ログへ貼らないでください。
+
+| 変数 | 内容 |
+| --- | --- |
+| `PUBLIC_BASE_URL` | トンネルのHTTPS origin。末尾slashやpathなし |
+| `TWILIO_AUTH_TOKEN` | Twilio webhook署名検証用Auth Token |
+| `TWILIO_ALLOWED_PHONE_NUMBERS` | 着信を許可するE.164番号。複数はcomma区切り |
+| `OPENAI_API_KEY` | サーバー側だけで使うAPI key |
+| `OPENAI_REALTIME_MODEL` | Realtimeモデル名 |
+| `OPENAI_REALTIME_VOICE` | Realtime音声名 |
+| `MAX_CALL_DURATION_SECONDS` | 最大通話時間。30〜600秒 |
+
+日本の電話番号は、国内番号先頭の`0`を外し、`+81`を付けます。例の実番号はリポジトリへ追加しないでください。
+
+### 3. ローカル検証と起動
+
+```bash
+npm run check
+npm run dev
+```
+
+別terminalでトンネルを起動します。既定portは`5050`です。
+
+```bash
+ngrok http 5050
+```
+
+トンネルURLが変わった場合は、`.env`の`PUBLIC_BASE_URL`とTwilio ConsoleのWebhook URLを両方更新してVoice Gatewayを再起動します。URLが一致しないとTwilio署名検証は失敗します。
+
+### 4. Twilio Console
+
+Twilio Consoleで対象番号のVoice設定を開き、着信時の処理を次のように設定します。
+
+- **A call comes in:** Webhook
+- **URL:** `https://YOUR_PUBLIC_HOST/v1/twilio/voice`
+- **Method:** `POST`
+
+allowlistへ登録した電話からTwilio番号へ着信すると、固定のAI告知後に`wss://YOUR_PUBLIC_HOST/v1/twilio/media-stream`へ双方向Streamを開始します。allowlist外または署名不正の着信は拒否します。
+
+このPhaseではアウトバウンド発信を実装していません。実通話は費用・同意・Twilio/OpenAI設定を確認し、明示的な許可を得てから手動で行います。
+
+### 5. 安全なログ
+
+Gatewayが記録するのはopaqueな内部session ID、状態、所要時間、終了理由だけです。電話番号、Twilio/OpenAI資格情報、生音声、会話全文、ProviderのCall/Stream SIDは記録しません。`call.completed.v1`にもこれらのRestricted dataを含めません。
+
+## Phase 1の構成
+
+```text
+Twilio Voice webhook
+  -> signature verification
+  -> inbound caller allowlist
+  -> fixed AI disclosure
+  -> <Connect><Stream>
+  -> Twilio/OpenAI Media Bridge
+       -> RealtimeProvider interface
+       -> OpenAI Realtime WebSocket adapter
+  -> call.completed.v1 (in-process callback only)
+```
+
+TwilioのPCMU 8kHz Base64 payloadをOpenAIの`audio/pcmu`へそのまま渡します。AI音声も同形式でTwilioへ返し、発話割り込み時はOpenAIの生成をcancelしてTwilio bufferへ`clear`を送ります。音声payload自体は保存・ログ出力しません。
 
 ## Product Principle
 
@@ -139,12 +217,4 @@ AIだけでは行わないこと:
 
 RoadmapのPhase 1として、次の最小PoCを作ります。
 
-1. Twilio webhook署名を検証する
-2. テスト番号からの通話だけ受け付ける
-3. TwilioとOpenAI Realtimeの音声を双方向に中継する
-4. AIであることを冒頭で明示する
-5. 割り込みと通話終了を正しく処理する
-6. 音声・全文を永続保存せず、通話メタデータだけを確認する
-
-セットアップ手順と環境変数はPhase 1の実装と同時に追加します。
-
+管理された許可済み番号で、署名検証、AI告知、双方向音声、割り込み、最大時間、切断時の定型終了を実通話確認します。自動発信やPhase 2の解析へ進む前に、10回のテスト結果、遅延、費用、未再生音声のclear結果を記録します。

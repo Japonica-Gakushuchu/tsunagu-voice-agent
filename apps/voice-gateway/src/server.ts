@@ -1,0 +1,85 @@
+import formbody from "@fastify/formbody";
+import websocket from "@fastify/websocket";
+import Fastify, { type FastifyInstance } from "fastify";
+
+import type { CallCompletedV1 } from "../../../packages/contracts/src/call-completed-v1.js";
+import { CallSessionRegistry } from "./call/session-registry.js";
+import type { VoiceGatewayConfig } from "./config.js";
+import { TwilioOpenAiBridge } from "./media/twilio-openai-bridge.js";
+import { ConsoleSafeLogger, type SafeLogger } from "./observability/safe-logger.js";
+import { OpenAiRealtimeProvider } from "./providers/openai-realtime-provider.js";
+import type { RealtimeProviderFactory } from "./providers/realtime-provider.js";
+import { validateTwilioSignature } from "./security/twilio-signature.js";
+import {
+  createTwilioMediaStreamUrl,
+  TWILIO_MEDIA_STREAM_PATH,
+} from "./twilio/media-stream-url.js";
+import { registerTwilioVoiceWebhook } from "./twilio/voice-webhook.js";
+
+export interface VoiceGatewayOptions {
+  sessions?: CallSessionRegistry;
+  providerFactory?: RealtimeProviderFactory;
+  logger?: SafeLogger;
+  onCallCompleted?(event: CallCompletedV1): void;
+}
+
+export async function buildVoiceGateway(
+  config: VoiceGatewayConfig,
+  options: VoiceGatewayOptions = {},
+): Promise<FastifyInstance> {
+  const app = Fastify({ logger: false });
+  const sessions = options.sessions ?? new CallSessionRegistry();
+  const logger = options.logger ?? new ConsoleSafeLogger();
+  const providerFactory =
+    options.providerFactory ??
+    (() =>
+      new OpenAiRealtimeProvider({
+        apiKey: config.openAiApiKey,
+        model: config.openAiRealtimeModel,
+        voice: config.openAiRealtimeVoice,
+      }));
+
+  await app.register(formbody);
+  await app.register(websocket, { options: { maxPayload: 1_000_000 } });
+  await registerTwilioVoiceWebhook(app, { config, sessions });
+
+  app.get("/health", async () => ({ status: "ok" }));
+  app.get(
+    TWILIO_MEDIA_STREAM_PATH,
+    {
+      websocket: true,
+      preValidation: async (request, reply) => {
+        const signatureHeader = request.headers["x-twilio-signature"];
+        const signature =
+          typeof signatureHeader === "string" ? signatureHeader : undefined;
+        const valid = validateTwilioSignature({
+          authToken: config.twilioAuthToken,
+          signature,
+          url: createTwilioMediaStreamUrl(config.publicBaseUrl),
+          parameters: {},
+        });
+        if (!valid) {
+          logger.error("media_stream_rejected", { reason: "invalid_signature" });
+          return reply.code(401).type("text/plain").send("Unauthorized");
+        }
+      },
+    },
+    (socket) => {
+      const bridge = new TwilioOpenAiBridge({
+        socket,
+        sessions,
+        providerFactory,
+        logger,
+        maxCallDurationMs: config.maxCallDurationMs,
+        onCompleted: options.onCallCompleted ?? (() => undefined),
+      });
+      socket.on("message", (data) => {
+        void bridge.handleMessage(data.toString());
+      });
+      socket.on("close", () => bridge.handleSocketClosed());
+      socket.on("error", () => bridge.handleSocketClosed());
+    },
+  );
+
+  return app;
+}
