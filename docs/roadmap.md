@@ -1,0 +1,218 @@
+# Roadmap
+
+**Status:** Proposed  
+**Updated:** 2026-08-27
+
+ロードマップは「機能を全部作る順番」ではなく、危険な仮説から小さく検証する順番です。各Phaseは前のPhaseのExit Criteriaを満たしてから開始します。
+
+## Phase 0 — Repository & Design
+
+**Goal:** 家族側との責務、安全境界、実装順を合意できる状態にする。
+
+### Deliverables
+
+- [x] 新規非公開リポジトリ
+- [x] README
+- [x] Architecture
+- [x] Roadmap
+- [x] リポジトリ境界とRealtime方式のADR
+- [ ] 家族側リポジトリから本リポジトリへのリンク
+- [ ] 初期イベント契約のたたき台
+
+### Exit Criteria
+
+- 通話側と家族側のSource of truthが重複していない
+- 医療診断・緊急通報を行わない境界が明記されている
+- 未決定事項がOpen Decisionsとして見える
+
+## Phase 1 — Twilio × OpenAI Realtime Call PoC
+
+**Goal:** 固定電話品質で、AIとの双方向会話が成立するか検証する。
+
+### Scope
+
+- TypeScript / Node.jsのVoice Gateway
+- Twilio webhookと署名検証
+- `<Connect><Stream>` 双方向Media Stream
+- OpenAI Realtime session
+- AIであることを明示する固定の冒頭案内
+- barge-in、mark / clear、切断、最大通話時間
+- テスト番号allowlistと費用上限
+- 生音声・全文を永続保存しないメタデータログ
+
+### Start Small
+
+1. テスト端末からTwilio番号へ着信して会話する
+2. 安定後、allowlistの固定電話1件へ手動発信する
+3. 自動スケジュール発信はこのPhaseに入れない
+
+### Tests
+
+- 通常会話
+- 5秒以上の無音
+- AI発話中の割り込み
+- 「もう一度言って」
+- 聞き取りづらい音声
+- 相手からの切断 / サーバー切断 / OpenAI切断
+- allowlist外への発信拒否
+
+### Exit Criteria
+
+- 10回の管理されたテストで通話開始・終了が追跡できる
+- 割り込み後に古いAI音声が再生され続けない
+- 失敗時に自動再発信しない
+- API key、電話番号、音声本文がログやGitに残らない
+- 往復遅延と通話コストを記録し、次Phaseへ進む判断ができる
+
+## Phase 2 — Conversation Design & Structured Extraction
+
+**Goal:** 問診にならない会話から、根拠付きObservation候補を作る。
+
+### Scope
+
+- 「つなぐAI」の固定Identityと話し方
+- 家族が登録した話題の読み取り（read-only）
+- 食事、水分、睡眠、気分、外出、転倒、服薬、出来事のschema
+- self-reportとmeasuredの区別
+- evidence reference、confidence、sharing scope
+- 通話後の冪等analysis job
+- 合成会話によるgolden dataset
+
+### Exit Criteria
+
+- schema外の出力が通知経路へ進まない
+- 20件以上の評価ケースで抽出漏れ・誤抽出をレビューできる
+- 「食べた」などの自己申告を客観事実として表示しない
+- 質問攻め、診断、医療者を装う発話のSafety testが通る
+
+## Phase 3 — Non-diagnostic Voice Features
+
+**Goal:** 電話音声から再現性のある会話特徴だけを計測する。
+
+### Scope
+
+- 発話区間、turn、返答開始、無音、発話割合
+- transcriptと組み合わせた発話速度・反復候補
+- 声量・pitchの相対特徴の技術検証
+- 回線品質と特徴品質の分離
+- feature availability / quality
+
+### Non-goals
+
+- 疾患、認知症、感情の診断
+- Canary Speech等の診断スコアの模倣
+- 1回の通話だけでの「異常」判定
+
+### Exit Criteria
+
+- 同じテスト音源で再現可能な特徴値が得られる
+- 音質不良を変化として誤判定しない
+- 役に立たない特徴を削除する判断基準がある
+
+## Phase 4 — Personal Baseline & Change Signals
+
+**Goal:** 集団の正常値ではなく、本人の普段との差を説明可能にする。
+
+### Scope
+
+- Baseline eligibilityと最低履歴
+- sliding window / recency weightの検証
+- `insufficient_history` と `unavailable`
+- 単一変化、複数変化、継続変化の区別
+- analysis / baseline versioning
+- 削除時の再計算
+
+### Exit Criteria
+
+- 新規利用者を「異常」と扱わない
+- 1つの弱いSignalだけで高いSeverityを出さない
+- 変化の期間、方向、品質、Baseline窓を説明できる
+- backtestでfalse positiveを人がレビューできる
+
+## Phase 5 — Privacy, Consent & Data Lifecycle
+
+**Goal:** 保存・分析・共有を本人が制御できる。
+
+### Scope
+
+- versioned Consent Snapshot
+- 保存 / 分析 / 家族共有の権限分離
+- redaction、encryption、role-based access
+- retention workerと削除伝播
+- audit log
+- Privacy設定が不明・失効した場合のfail closed
+
+### Exit Criteria
+
+- 同意なしの分析・共有テストがすべて拒否される
+- 対象者の削除要求が派生データまで追跡できる
+- Restricted dataがapplication logとtelemetryに出ない
+- 法務・運用レビューでPoC対象範囲が承認される
+
+## Phase 6 — Safety Notification & Family Integration
+
+**Goal:** 家族が必要な変化に気づき、確認・対応を完了できる。
+
+### Scope
+
+- versioned Safety Rule
+- `routine` / `check_in` / `prompt_confirmation`
+- 病名を使わない定型notification candidate
+- Outboxとat-least-once delivery
+- `tsunagu-mimamori`側の表示・配信・acknowledgement
+- 通知の重複抑制、期限、再評価
+- false positive / missed signal feedback
+
+### Exit Criteria
+
+- 通知に観察、期間、変化、品質、推奨アクションが含まれる
+- Voice Agentから家族へ直接Push通知しない
+- 同じeventの再送で通知が重複しない
+- 家族の「確認済み・問題なし・要対応」が評価へ戻る
+- 緊急通報を自動実行しないことがテストで保証される
+
+## Phase 7 — Controlled Pilot
+
+**Goal:** 実家庭で価値、安全性、継続利用の成立を確かめる。
+
+### Preconditions
+
+- 本人と家族の明示同意
+- 対象・期間・時間帯・停止方法の合意
+- 事故・誤通知・不通時の運用手順
+- 医療・法務・Privacyレビュー
+- 費用と利用上限
+
+### Metrics
+
+- 通話応答率、完了率、平均時間
+- 会話の聞き取りやすさと負担感
+- 家族が通知を「知る価値があった」と判断した割合
+- false positive / missed signal
+- 同意撤回、停止、問い合わせ
+- Safety / Privacy incident = 0
+
+### Exit Criteria
+
+- 継続 / 修正 / 中止を判断するpilot reportがある
+- 診断精度ではなく、家族の気づきと会話継続の価値で評価している
+
+## Backlog after Pilot
+
+- スケジュール発信と不応答時の安全な再試行
+- 複数家族・共有先ごとのpolicy
+- Family Memoryのread-only personalization
+- 地域・方言・聴力に合わせた会話調整
+- Twilio SIP → OpenAI Realtime SIP directの再評価
+- 運用ダッシュボードとincident response
+
+## Decision Gates
+
+次の条件では、機能追加より先に設計を見直します。
+
+- 電話音質では音声特徴が再現できない
+- 質問攻めにしないと必要情報が集まらない
+- false positiveが家族の不安や通知疲れを増やす
+- 本人が会話内容の共有範囲を理解・制御できない
+- 通話コストまたは遅延が継続利用に耐えない
+

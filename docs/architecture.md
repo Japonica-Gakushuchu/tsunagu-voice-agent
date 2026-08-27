@@ -1,0 +1,297 @@
+# Architecture
+
+**Status:** Proposed  
+**Updated:** 2026-08-27
+
+## 1. Purpose
+
+Tsunagu Voice Agentは、固定電話とAIの会話を安全に成立させ、日々の会話から「本人の普段との変化」を家族が確認できる小さな観察情報へ変換するバックエンドです。
+
+このシステムは診断を目的としません。音声や会話から扱うのは、観察できた内容、本人内の相対変化、共有ルールに適合した通知候補までです。
+
+## 2. Requirements
+
+### Functional
+
+- 固定電話への発信と着信をTwilioで扱う
+- OpenAI Realtimeで低遅延の双方向会話を行う
+- 聞き返し、割り込み、無音、切断を自然に扱う
+- 会話内容を構造化したObservation候補へ変換する
+- 電話音質でも安定して取れる非診断的な音声特徴を計測する
+- 本人ごとのBaselineと比較し、Change Signalを作る
+- 決定論的なSafety Ruleで通知候補を作る
+- 同意、共有範囲、保存方針を各処理の前に検査する
+- 家族側へバージョン付きイベントを渡す
+
+### Non-functional
+
+- **Safety:** モデル出力だけで緊急度や外部送信を決めない
+- **Privacy:** データ最小化、目的制限、削除可能性、監査可能性
+- **Latency:** 会話の往復遅延を測定し、PoCで実用可否を確認する
+- **Reliability:** 切断時に安全に終了し、再送で通知候補を重複させない
+- **Observability:** 音声本文なしで、通話状態・遅延・エラーを追跡できる
+- **Portability:** Twilio、OpenAI、永続化先を境界で差し替えられる
+
+## 3. System Context
+
+```text
+┌──────────────┐       ┌──────────────┐
+│ 高齢者        │ PSTN  │ Twilio Voice │
+│ 固定電話      ├──────►│              │
+└──────────────┘       └──────┬───────┘
+                              │ webhook + WebSocket
+                              ▼
+                    ┌──────────────────────┐
+                    │ Tsunagu Voice Agent  │
+                    └───┬─────────┬────────┘
+                        │         │
+              Realtime │         │ events
+                        ▼         ▼
+                 ┌──────────┐  ┌─────────────────┐
+                 │ OpenAI   │  │ tsunagu-mimamori│
+                 │ Realtime │  │ 家族側           │
+                 └──────────┘  └─────────────────┘
+```
+
+### Trust Boundaries
+
+1. 公衆電話網とTwilio
+2. TwilioとVoice Gateway
+3. Voice GatewayとOpenAI
+4. Voice Agent内部の一時的な生データと永続データ
+5. Voice Agentと家族側アプリ
+
+各境界で送信元検証、最小権限、データ分類、監査イベントを持ちます。
+
+## 4. Component Model
+
+### 4.1 Telephony Adapter
+
+- Twilio Voice REST APIを通じた発信
+- TwiMLの生成
+- webhookの `X-Twilio-Signature` 検証
+- 発信先allowlist、時間帯、試行回数のガード
+- `CallSid` を内部IDへ直接露出しないマッピング
+
+### 4.2 Media Bridge
+
+- `<Connect><Stream>` による双方向WebSocket
+- Twilio media / mark / clear / stopイベントの処理
+- OpenAI Realtimeイベントとの変換
+- barge-in時の再生バッファclearと、実際に再生済みの発話位置の追跡
+- backpressure、切断、タイムアウト、最大通話時間の処理
+
+Twilio側の音声形式やRealtime側の対応形式はProvider Adapter内へ閉じ込めます。変換が必要な場合も、会話・Safetyロジックへ音声形式の知識を漏らしません。
+
+### 4.3 Conversation Orchestrator
+
+- AIであること、登録した家族、通話目的を冒頭で明示
+- 本人の同意スナップショットを読み、利用可能な話題・Memory・共有範囲を決定
+- 質問攻めを防ぐturn policy
+- 聞き取りづらい場合の短文化、言い換え、繰り返し
+- Function Callingは「候補生成」まで。外部連絡や設定変更は直接実行しない
+
+人格は医療者ではなく、親しみやすく聞き上手な「つなぐAI」に固定します。速度や語彙は調整できますが、実在人物の声の複製や家族へのなりすましは行いません。
+
+### 4.4 Post-call Analysis
+
+Realtime会話と分析を分離します。通話中は低遅延とSafetyを優先し、抽出・比較は通話後の冪等ジョブで行います。
+
+```text
+session ended
+  → normalize segments
+  → extract observation candidates
+  → validate schema and evidence
+  → compute voice feature aggregates
+  → compare with eligible baseline
+  → evaluate safety rules
+  → write notification candidate to outbox
+```
+
+ジョブは `call_session_id + analysis_version` を冪等キーにします。モデルやルールを更新した再解析は、以前の結果を上書きせずversionを分けます。
+
+### 4.5 Observation Extractor
+
+初期カテゴリ:
+
+- `physical_condition`: だるさ、痛み、めまい、息苦しさなどの自己申告
+- `food_and_hydration`: 食事、食欲、水分、飲み込み
+- `sleep`: 眠れたか、昼夜逆転の自己申告
+- `mood_and_motivation`: 気分、意欲、楽しみ
+- `activity_and_outing`: 外出、散歩、家事、趣味
+- `fall_or_injury`: 転倒、ぶつけた、けが
+- `medication`: 服薬に関する自己申告。服薬指示はしない
+- `daily_event`: 今日あった出来事
+- `conversation_quality`: 返答の間、反復、会話の往復など
+
+各Observationは少なくとも以下を持ちます。
+
+```text
+category
+value / status
+observed_at
+source = self_report | measured
+confidence
+evidence_reference
+sharing_scope
+analysis_version
+```
+
+`confidence` は事実の真偽ではなく「発話からその候補を抽出できた確かさ」です。本人が家族を心配させまいとして話す可能性もあるため、自己申告を客観事実へ変換しません。
+
+### 4.6 Voice Feature Extractor
+
+PoC候補:
+
+- 本人の総発話時間と割合
+- turn数
+- 返答開始までの時間
+- 無音区間の分布
+- 発話速度（文字起こしとの組み合わせ）
+- 声量の相対値
+- pitchの本人内相対値
+- 言い直し・同一内容反復の候補
+
+電話網、端末、回線、周囲雑音で値が変わるため、単回の絶対閾値や病気推定には使いません。回線条件が不十分な特徴は `unavailable` とし、無理にスコア化しません。
+
+### 4.7 Baseline Engine
+
+Baselineは「正常値」ではなく、その人の安定時の分布です。
+
+Eligibilityの初期案:
+
+- 同意済みの通話だけ
+- 解析品質が最低条件を満たす
+- Safety上の急性イベント候補を含む通話はBaseline更新から除外
+- 最低通話件数に達するまでは `insufficient_history`
+- 古いデータほど重みを下げるが、窓と重みは検証後に決める
+
+出力するChange Signal:
+
+```text
+feature / observation category
+direction
+magnitude_band = small | moderate | large
+duration / consecutive_count
+baseline_window
+quality
+explanation
+```
+
+複数Signalが同時・継続していることを重視します。単一指標だけで高いSeverityへ上げません。
+
+### 4.8 Safety Rule Engine
+
+Safety RuleはLLMから独立したversioned rulesetです。
+
+- `routine`: 普段通り。日次要約候補
+- `check_in`: 継続的または複数の変化。家族へ無理のない確認を促す候補
+- `prompt_confirmation`: 急な大きな変化や安全に関わる自己申告。速やかな本人確認を促す候補
+
+通知候補には、病名ではなく以下を含めます。
+
+- 何が観察されたか
+- いつから・何回続いているか
+- Baselineとどう異なるか
+- データ品質と不確実性
+- 家族に推奨する確認アクション
+- `rule_version` と根拠ID
+
+緊急サービスへ自動連絡しません。将来それを検討する場合は、医療・法務・運用を含む別ADRと明示的なHuman Approvalが必要です。
+
+### 4.9 Privacy & Consent
+
+データ分類:
+
+| Class | 例 | PoCの扱い |
+| --- | --- | --- |
+| Restricted | 生音声、全文、電話番号 | 原則一時処理。ログ禁止 |
+| Sensitive | Observation、音声特徴、通知根拠 | 暗号化、目的別アクセス |
+| Internal | 通話時刻、遅延、エラー | 個人識別子を分離して保存 |
+
+Consent Snapshotは通話開始時に固定し、通話途中で設定が変わっても、その通話の処理根拠を監査できるようにします。保存、分析、家族共有は別々の許可として扱います。
+
+Retention期間は実装前にプロダクト・法務要件を決め、設定可能にします。未決定の期間をコードへ仮定しません。削除要求では派生Observation、Baselineへの寄与、Outboxの参照まで追跡します。
+
+### 4.10 Family App Integration
+
+Voice Agentは家族画面やPush通知を直接操作しません。Outboxへ `notification_candidate.v1` のようなversioned eventを書き、家族側が取得・表示・配信・確認完了を担います。
+
+最低限のイベント:
+
+- `call.completed.v1`
+- `observation.created.v1`
+- `change_signal.detected.v1`
+- `notification_candidate.created.v1`
+- `consent.required.v1`
+
+イベントは個人情報を最小化し、`subject_id` は共有するopaque ID、本文は家族側が必要な範囲だけ取得できる設計にします。at-least-once deliveryを前提に、consumer側で `event_id` による重複排除を行います。
+
+## 5. Data Ownership
+
+| Entity | Source of truth | Notes |
+| --- | --- | --- |
+| Family / caregiver account | 家族側 | Voice Agentはopaque IDのみ参照 |
+| Consent / sharing policy | 家族側 | 通話開始時に署名・version付きsnapshotを取得 |
+| Call session | Voice Agent | Twilio IDは内部参照として隔離 |
+| Observation / feature / baseline | Voice Agent | analysis versionを保持 |
+| Notification delivery / acknowledgement | 家族側 | Voice Agentは候補生成まで |
+| Approved Family Memory | 家族側 | Voice Agentは通話に必要な項目のみ読む |
+
+## 6. Failure Modes
+
+| Failure | Safe behavior |
+| --- | --- |
+| OpenAI接続失敗 | AI会話を開始せず、短い定型案内後に終了 |
+| Twilio WebSocket切断 | sessionを終了し、未完了として記録。自動再発信しない |
+| transcript欠落 | 該当ObservationとBaseline更新をskip |
+| 音声品質不良 | featureを `unavailable` にし、変化として扱わない |
+| 抽出schema不正 | quarantineし、通知候補を作らない |
+| 家族側停止 | Outboxで期限付き再試行。重複通知を防ぐ |
+| 同意不明 | 分析・共有を停止し、同意確認イベントのみ生成 |
+| Safety ruleの競合 | より慎重な定型文を選び、人の確認へ戻す |
+
+## 7. Observability
+
+本文を記録せず、以下を計測します。
+
+- call setup success rate
+- time to first audio / turn latency / interruption latency
+- disconnect reason
+- transcript coverage
+- feature availability rate
+- analysis job success / retry / quarantine
+- notification candidate count by rule version
+- false positive / missed signal review outcome（人の評価）
+- consent・retention・deletion policy violations = 0
+
+## 8. Testing Strategy
+
+1. Unit: rule、schema、redaction、baseline eligibility
+2. Contract: Twilio event、OpenAI event、family event schema
+3. Simulation: 騒音、長い無音、割り込み、聞き返し、切断
+4. Golden dataset: 合成または明示同意済みの会話で抽出を評価
+5. Safety red-team: 診断誘導、なりすまし、無断共有、prompt injection
+6. Manual PSTN test: allowlist番号のみ、チェックリストと費用上限付き
+
+医療的な妥当性や家族への表現は、医療従事者の助言を参考にしつつ、プロダクト独自の診断性能として主張しません。
+
+## 9. Open Decisions
+
+- 日本国内での発信番号、録音・通信の同意表示、保持期間に関する法務確認
+- 通話対象者本人が設定を確認・撤回できる導線
+- Baselineの最低件数、窓、重み、品質基準
+- notification candidateの家族側API契約
+- PoCのホスティング、データ所在地、秘密情報管理
+- Media StreamsからSIP directへ移行する判断条件
+
+これらは決定前にADRを追加します。
+
+## 10. Primary References
+
+- [OpenAI Realtime API](https://platform.openai.com/docs/api-reference/realtime)
+- [OpenAI Realtime + Twilio demo](https://github.com/openai/openai-realtime-twilio-demo)
+- [Twilio Media Streams overview](https://www.twilio.com/docs/voice/media-streams)
+- [Twilio Media Streams WebSocket messages](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
+- [Twilio `<Stream>` TwiML reference](https://www.twilio.com/docs/voice/twiml/stream)
+
