@@ -196,6 +196,24 @@ export class TwilioOpenAiBridge {
         this.#responseInProgress = false;
         return;
       case "provider_error":
+        this.#dependencies.logger.error("realtime_provider_failed", {
+          reason: "realtime_provider_error",
+          ...(this.#session === undefined
+            ? {}
+            : { callSessionId: this.#session.id }),
+          ...(event.errorType === undefined
+            ? {}
+            : { providerErrorType: event.errorType }),
+          ...(event.errorCode === undefined
+            ? {}
+            : { providerErrorCode: event.errorCode }),
+          ...(event.errorParam === undefined
+            ? {}
+            : { providerErrorParam: event.errorParam }),
+        });
+        this.#dependencies.socket.close(1011, "realtime unavailable");
+        this.#finish("failed", "realtime_provider_error");
+        return;
       case "provider_disconnected":
         this.#dependencies.socket.close(1011, "realtime unavailable");
         this.#finish("failed", "realtime_provider_error");

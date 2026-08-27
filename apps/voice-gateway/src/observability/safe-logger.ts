@@ -1,4 +1,9 @@
 import type { CallState } from "../call/state-machine.js";
+import type {
+  RealtimeProviderErrorCode,
+  RealtimeProviderErrorParam,
+  RealtimeProviderErrorType,
+} from "../providers/realtime-provider.js";
 
 export type SafeLogEvent =
   | "call_state_changed"
@@ -12,6 +17,9 @@ export interface SafeLogFields {
   state?: CallState;
   durationMs?: number;
   outcome?: "completed" | "failed" | "incomplete";
+  providerErrorType?: RealtimeProviderErrorType;
+  providerErrorCode?: RealtimeProviderErrorCode;
+  providerErrorParam?: RealtimeProviderErrorParam;
   reason?:
     | "invalid_session"
     | "invalid_signature"

@@ -172,6 +172,47 @@ describe("TwilioOpenAiBridge", () => {
     });
   });
 
+  it("logs only allowlisted provider error metadata", async () => {
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const logger: SafeLogger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    };
+    const bridge = new TwilioOpenAiBridge({
+      socket,
+      sessions,
+      providerFactory: () => provider,
+      logger,
+      maxCallDurationMs: 180_000,
+      onCompleted: vi.fn(),
+    });
+
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "start",
+        streamSid: "MZtest",
+        start: { customParameters: { callSessionId: session.id } },
+      }),
+    );
+    provider.emit({
+      type: "provider_error",
+      errorType: "invalid_request_error",
+      errorCode: "unsupported_value",
+      errorParam: "session.model",
+    });
+
+    expect(logger.error).toHaveBeenCalledWith("realtime_provider_failed", {
+      callSessionId: session.id,
+      reason: "realtime_provider_error",
+      providerErrorType: "invalid_request_error",
+      providerErrorCode: "unsupported_value",
+      providerErrorParam: "session.model",
+    });
+  });
+
   it("enforces the absolute deadline while the provider connection is pending", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-27T00:00:00.000Z"));
