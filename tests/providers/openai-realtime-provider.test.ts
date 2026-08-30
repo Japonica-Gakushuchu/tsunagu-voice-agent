@@ -215,6 +215,42 @@ describe("OpenAiRealtimeProvider", () => {
     provider.close();
   });
 
+  it("sends at most one cancellation for an active response", async () => {
+    const socket = new FakeRealtimeSocket();
+    const provider = createProvider(socket);
+    const connection = provider.connect();
+    socket.emitOpen();
+    socket.emitMessage({ type: "session.updated", session: {} });
+    await connection;
+
+    provider.startConversation();
+    provider.cancelResponse();
+    provider.cancelResponse();
+    socket.emitMessage({ type: "response.created", response: {} });
+    provider.cancelResponse();
+
+    expect(
+      socket.sent
+        .map((message) => JSON.parse(message) as { type?: string })
+        .filter((message) => message.type === "response.cancel"),
+    ).toHaveLength(1);
+
+    socket.emitMessage({
+      type: "response.done",
+      response: {
+        status: "cancelled",
+        status_details: { reason: "client_cancelled" },
+      },
+    });
+    provider.cancelResponse();
+    expect(
+      socket.sent
+        .map((message) => JSON.parse(message) as { type?: string })
+        .filter((message) => message.type === "response.cancel"),
+    ).toHaveLength(1);
+    provider.close();
+  });
+
   it("rejects an OpenAI error before session readiness with allowlisted details", async () => {
     const socket = new FakeRealtimeSocket();
     const provider = createProvider(socket);

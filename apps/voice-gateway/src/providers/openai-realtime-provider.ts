@@ -153,6 +153,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
   #initialSessionAcknowledged = false;
   #greetingRequested = false;
   #activeResponse = false;
+  #responseCancellationRequested = false;
   #responseAudioDeltaLogged = false;
   #inputAudioAppendCount = 0;
   #conversationItemSequence = 0;
@@ -315,6 +316,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
   #sendResponseCreate(event: Record<string, unknown>): boolean {
     if (this.#activeResponse || !this.#send(event)) return false;
     this.#activeResponse = true;
+    this.#responseCancellationRequested = false;
     return true;
   }
 
@@ -347,7 +349,10 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
   }
 
   cancelResponse(): void {
-    if (this.#activeResponse) this.#send({ type: "response.cancel" });
+    if (!this.#activeResponse || this.#responseCancellationRequested) return;
+    if (this.#send({ type: "response.cancel" })) {
+      this.#responseCancellationRequested = true;
+    }
   }
 
   onEvent(listener: RealtimeProviderEventListener): () => void {
@@ -444,6 +449,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
     } else if (event.type === "response.done") {
       const { status, reason } = this.#extractResponseStatus(event.response);
       this.#activeResponse = false;
+      this.#responseCancellationRequested = false;
       this.#emitLifecycle("response.done", {
         responseStatus: status,
         ...(reason === undefined ? {} : { responseReason: reason }),
