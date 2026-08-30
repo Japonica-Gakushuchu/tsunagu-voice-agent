@@ -230,13 +230,13 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
         const turnDetection = this.#config.debugServerVad
           ? {
               type: "server_vad",
-              create_response: true,
+              create_response: false,
               interrupt_response: false,
             }
           : {
               type: "semantic_vad",
               eagerness: this.#config.preset.semanticVadEagerness,
-              create_response: true,
+              create_response: false,
               interrupt_response: false,
             };
         this.#send({
@@ -284,6 +284,14 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
         instructions:
           "STATE 1 Greetingを今すぐ開始する。Tsunaguと名乗り、ご家族から紹介されたAIだと短く伝える。その後、今日を自由に話せる問いかけを1つだけする。",
       },
+    });
+  }
+
+  requestResponse(): boolean {
+    if (this.#activeResponse) return false;
+    return this.#send({
+      type: "response.create",
+      response: { output_modalities: ["audio"] },
     });
   }
 

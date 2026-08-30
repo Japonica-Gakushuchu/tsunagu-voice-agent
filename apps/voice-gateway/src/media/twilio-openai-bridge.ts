@@ -47,6 +47,27 @@ type ConversationLifecycleState =
 
 type ConversationStallCategory = "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H";
 
+type TranscriptEnding = "sentence_end" | "continuing" | "unknown";
+
+const RESPONSE_DELAY_MS: Readonly<Record<TranscriptEnding, number>> = {
+  sentence_end: 0,
+  continuing: 2_500,
+  unknown: 1_000,
+};
+
+const TRANSCRIPT_FALLBACK_RESPONSE_DELAY_MS = 2_500;
+
+function classifyTranscriptEnding(text: string): TranscriptEnding {
+  const normalized = text.trim();
+  if (/[。！？!?][\s」』）】〉》”’"']*$/u.test(normalized)) {
+    return "sentence_end";
+  }
+  if (/[、，,][\s」』）】〉》”’"']*$/u.test(normalized)) {
+    return "continuing";
+  }
+  return "unknown";
+}
+
 type TwilioLifecycleEventType =
   | "twilio.stream.started"
   | "twilio.media.received"
@@ -86,6 +107,8 @@ export class TwilioOpenAiBridge {
   #overlapDropLogged = false;
   #firstMediaTimer: NodeJS.Timeout | undefined;
   #stageTimer: NodeJS.Timeout | undefined;
+  #turnResponseTimer: NodeJS.Timeout | undefined;
+  #awaitingUserTranscript = false;
   #finished = false;
 
   constructor(dependencies: TwilioOpenAiBridgeDependencies) {
@@ -302,6 +325,8 @@ export class TwilioOpenAiBridge {
         });
         return;
       case "response_started":
+        this.#clearTurnResponseTimer();
+        this.#awaitingUserTranscript = false;
         if (this.#responseInProgress) this.#logStall("D");
         this.#responseInProgress = true;
         this.#responseHasAudio = false;
@@ -349,6 +374,8 @@ export class TwilioOpenAiBridge {
         }
         return;
       case "input_speech_started":
+        this.#clearTurnResponseTimer();
+        this.#awaitingUserTranscript = false;
         if (
           this.#dependencies.debugDisableBargeIn &&
           this.#lifecycleState === "ASSISTANT_SPEAKING"
@@ -373,12 +400,23 @@ export class TwilioOpenAiBridge {
         return;
       case "input_speech_stopped":
         this.#lastUserSpeechStoppedAtMs = Date.now();
+        this.#awaitingUserTranscript = true;
+        this.#scheduleTurnResponse(TRANSCRIPT_FALLBACK_RESPONSE_DELAY_MS);
         if (this.#lifecycleState === "USER_SPEAKING") {
           this.#setLifecycleState("WAITING_RESPONSE");
         }
         return;
       case "user_transcript":
         this.#appendTranscript("user", event.text);
+        if (
+          this.#awaitingUserTranscript &&
+          this.#lifecycleState === "WAITING_RESPONSE" &&
+          !this.#responseInProgress
+        ) {
+          this.#awaitingUserTranscript = false;
+          const ending = classifyTranscriptEnding(event.text);
+          this.#scheduleTurnResponse(RESPONSE_DELAY_MS[ending]);
+        }
         return;
       case "assistant_transcript":
         this.#appendTranscript("assistant", event.text);
@@ -477,6 +515,33 @@ export class TwilioOpenAiBridge {
     }
   }
 
+  #scheduleTurnResponse(delayMs: number): void {
+    this.#clearTurnResponseTimer();
+    const requestResponse = (): void => {
+      this.#turnResponseTimer = undefined;
+      if (
+        this.#finished ||
+        this.#lifecycleState !== "WAITING_RESPONSE" ||
+        this.#responseInProgress
+      ) {
+        return;
+      }
+      if (!this.#provider?.requestResponse()) this.#logStall("D");
+    };
+    if (delayMs === 0) {
+      requestResponse();
+      return;
+    }
+    this.#turnResponseTimer = setTimeout(requestResponse, delayMs);
+  }
+
+  #clearTurnResponseTimer(): void {
+    if (this.#turnResponseTimer !== undefined) {
+      clearTimeout(this.#turnResponseTimer);
+      this.#turnResponseTimer = undefined;
+    }
+  }
+
   #logStall(
     category: ConversationStallCategory,
     transportSide?: "twilio_media" | "openai_realtime",
@@ -545,6 +610,8 @@ export class TwilioOpenAiBridge {
       clearTimeout(this.#firstMediaTimer);
       this.#firstMediaTimer = undefined;
     }
+    this.#clearTurnResponseTimer();
+    this.#awaitingUserTranscript = false;
     this.#clearStageDeadline();
     this.#unsubscribeProvider?.();
     this.#unsubscribeProvider = undefined;

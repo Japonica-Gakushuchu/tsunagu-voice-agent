@@ -24,6 +24,7 @@ class FakeSocket implements MediaSocket {
 class FakeProvider implements RealtimeProviderSession {
   readonly connect = vi.fn(async (): Promise<void> => undefined);
   readonly startConversation = vi.fn();
+  readonly requestResponse = vi.fn(() => true);
   readonly activateClosing = vi.fn();
   readonly appendInputAudio = vi.fn(() => true);
   readonly cancelResponse = vi.fn();
@@ -152,6 +153,62 @@ describe("TwilioOpenAiBridge", () => {
       streamSid: "MZtest",
     });
 
+    bridge.handleSocketClosed();
+  });
+
+  it("responds immediately after a sentence-ending transcript", async () => {
+    vi.useFakeTimers();
+    const { bridge, provider } = await createLifecycleHarness();
+
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    provider.emit({ type: "user_transcript", text: "今日は元気です。" });
+
+    expect(provider.requestResponse).toHaveBeenCalledOnce();
+    bridge.handleSocketClosed();
+  });
+
+  it("waits after a comma and cancels the response when speech resumes", async () => {
+    vi.useFakeTimers();
+    const { bridge, provider } = await createLifecycleHarness();
+
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    provider.emit({ type: "user_transcript", text: "今日はね、" });
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(provider.requestResponse).not.toHaveBeenCalled();
+
+    provider.emit({ type: "input_speech_started" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(provider.requestResponse).not.toHaveBeenCalled();
+    bridge.handleSocketClosed();
+  });
+
+  it("responds after the continuation wait when speech does not resume", async () => {
+    vi.useFakeTimers();
+    const { bridge, provider } = await createLifecycleHarness();
+
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    provider.emit({ type: "user_transcript", text: "今日はね、" });
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(provider.requestResponse).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(provider.requestResponse).toHaveBeenCalledOnce();
+    bridge.handleSocketClosed();
+  });
+
+  it("uses a short guard period when transcription has no punctuation", async () => {
+    vi.useFakeTimers();
+    const { bridge, provider } = await createLifecycleHarness();
+
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    provider.emit({ type: "user_transcript", text: "今日は元気です" });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(provider.requestResponse).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(provider.requestResponse).toHaveBeenCalledOnce();
     bridge.handleSocketClosed();
   });
 

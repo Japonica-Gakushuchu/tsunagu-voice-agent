@@ -15,6 +15,7 @@ import { createTestConfig } from "../helpers/test-config.js";
 class FakeProvider implements RealtimeProviderSession {
   readonly connect = vi.fn(async () => undefined);
   readonly startConversation = vi.fn();
+  readonly requestResponse = vi.fn(() => true);
   readonly activateClosing = vi.fn();
   readonly appendInputAudio = vi.fn();
   readonly cancelResponse = vi.fn();

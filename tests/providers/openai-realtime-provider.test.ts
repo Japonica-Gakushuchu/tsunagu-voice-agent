@@ -133,6 +133,7 @@ describe("OpenAiRealtimeProvider", () => {
             turn_detection: {
               type: "semantic_vad",
               eagerness: "medium",
+              create_response: false,
             },
           },
           output: { speed: 1, voice: "marin" },
@@ -149,6 +150,11 @@ describe("OpenAiRealtimeProvider", () => {
     });
     provider.startConversation();
     expect(JSON.parse(socket.sent[1] ?? "{}")).toMatchObject({
+      type: "response.create",
+      response: { output_modalities: ["audio"] },
+    });
+    expect(provider.requestResponse()).toBe(true);
+    expect(JSON.parse(socket.sent[2] ?? "{}")).toMatchObject({
       type: "response.create",
       response: { output_modalities: ["audio"] },
     });
@@ -174,7 +180,7 @@ describe("OpenAiRealtimeProvider", () => {
             turn_detection: {
               type: "semantic_vad",
               eagerness: "low",
-              create_response: true,
+              create_response: false,
               interrupt_response: false,
             },
           },
@@ -303,7 +309,7 @@ describe("OpenAiRealtimeProvider", () => {
     const sessionUpdate = JSON.parse(socket.sent[0] ?? "{}");
     expect(sessionUpdate.session.audio.input.turn_detection).toEqual({
       type: "server_vad",
-      create_response: true,
+      create_response: false,
       interrupt_response: false,
     });
     expect(sessionUpdate.session.instructions).toContain("返答は1〜2文");

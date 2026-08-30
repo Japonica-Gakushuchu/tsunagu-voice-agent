@@ -104,6 +104,7 @@ export type RealtimeProviderEventListener = (event: RealtimeProviderEvent) => vo
 export interface RealtimeProviderSession {
   connect(): Promise<void>;
   startConversation(): void;
+  requestResponse(): boolean;
   activateClosing(): void;
   appendInputAudio(base64Audio: string): boolean;
   cancelResponse(): void;
