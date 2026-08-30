@@ -53,6 +53,7 @@ export interface OpenAiRealtimeProviderDependencies {
 
 type OpenAiServerEvent = {
   type?: unknown;
+  event_id?: unknown;
   delta?: unknown;
   transcript?: unknown;
   item_id?: unknown;
@@ -153,7 +154,11 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
   #initialSessionAcknowledged = false;
   #greetingRequested = false;
   #activeResponse = false;
+  #activeResponseId: string | undefined;
   #responseCancellationRequested = false;
+  #responseCancellationSent = false;
+  #cancellationSequence = 0;
+  readonly #recoverableCancellationEventIds = new Set<string>();
   #responseAudioDeltaLogged = false;
   #inputAudioAppendCount = 0;
   #conversationItemSequence = 0;
@@ -316,7 +321,9 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
   #sendResponseCreate(event: Record<string, unknown>): boolean {
     if (this.#activeResponse || !this.#send(event)) return false;
     this.#activeResponse = true;
+    this.#activeResponseId = undefined;
     this.#responseCancellationRequested = false;
+    this.#responseCancellationSent = false;
     return true;
   }
 
@@ -349,9 +356,31 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
   }
 
   cancelResponse(): void {
-    if (!this.#activeResponse || this.#responseCancellationRequested) return;
-    if (this.#send({ type: "response.cancel" })) {
-      this.#responseCancellationRequested = true;
+    if (!this.#activeResponse) return;
+    this.#responseCancellationRequested = true;
+    this.#sendResponseCancellationIfReady();
+  }
+
+  #sendResponseCancellationIfReady(): void {
+    if (
+      !this.#activeResponse ||
+      !this.#responseCancellationRequested ||
+      this.#responseCancellationSent ||
+      this.#activeResponseId === undefined
+    ) {
+      return;
+    }
+    this.#cancellationSequence += 1;
+    const eventId = `response-cancel-${this.#cancellationSequence}`;
+    if (
+      this.#send({
+        type: "response.cancel",
+        event_id: eventId,
+        response_id: this.#activeResponseId,
+      })
+    ) {
+      this.#responseCancellationSent = true;
+      this.#recoverableCancellationEventIds.add(eventId);
     }
   }
 
@@ -437,9 +466,11 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
       this.#emitTranscript("user_transcript", event.transcript);
     } else if (event.type === "response.created") {
       this.#activeResponse = true;
+      this.#activeResponseId = this.#extractResponseId(event.response);
       this.#responseAudioDeltaLogged = false;
       this.#emitLifecycle("response.created");
       this.#emit({ type: "response_started" });
+      this.#sendResponseCancellationIfReady();
     } else if (
       event.type === "response.output_audio_transcript.done" &&
       typeof event.transcript === "string"
@@ -449,7 +480,9 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
     } else if (event.type === "response.done") {
       const { status, reason } = this.#extractResponseStatus(event.response);
       this.#activeResponse = false;
+      this.#activeResponseId = undefined;
       this.#responseCancellationRequested = false;
+      this.#responseCancellationSent = false;
       this.#emitLifecycle("response.done", {
         responseStatus: status,
         ...(reason === undefined ? {} : { responseReason: reason }),
@@ -462,6 +495,13 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
       });
     } else if (event.type === "error") {
       this.#emitLifecycle("error");
+      const sourceEventId = this.#extractErrorSourceEventId(event.error);
+      if (
+        sourceEventId !== undefined &&
+        this.#recoverableCancellationEventIds.delete(sourceEventId)
+      ) {
+        return { type: "handled" };
+      }
       return {
         type: "provider_error",
         details: extractSafeErrorDetails(event.error),
@@ -534,6 +574,16 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
       status: status ?? "unknown",
       ...(reason === undefined ? {} : { reason }),
     };
+  }
+
+  #extractResponseId(response: unknown): string | undefined {
+    if (!isRecord(response)) return undefined;
+    return typeof response.id === "string" ? response.id : undefined;
+  }
+
+  #extractErrorSourceEventId(error: unknown): string | undefined {
+    if (!isRecord(error)) return undefined;
+    return typeof error.event_id === "string" ? error.event_id : undefined;
   }
 
   #emitLifecycle(

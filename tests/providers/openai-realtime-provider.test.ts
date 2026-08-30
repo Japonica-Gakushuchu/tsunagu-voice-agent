@@ -218,6 +218,8 @@ describe("OpenAiRealtimeProvider", () => {
   it("sends at most one cancellation for an active response", async () => {
     const socket = new FakeRealtimeSocket();
     const provider = createProvider(socket);
+    const events: RealtimeProviderEvent[] = [];
+    provider.onEvent((event) => events.push(event));
     const connection = provider.connect();
     socket.emitOpen();
     socket.emitMessage({ type: "session.updated", session: {} });
@@ -226,8 +228,44 @@ describe("OpenAiRealtimeProvider", () => {
     provider.startConversation();
     provider.cancelResponse();
     provider.cancelResponse();
-    socket.emitMessage({ type: "response.created", response: {} });
+    expect(
+      socket.sent
+        .map((message) => JSON.parse(message) as { type?: string })
+        .filter((message) => message.type === "response.cancel"),
+    ).toHaveLength(0);
+    socket.emitMessage({
+      type: "response.created",
+      response: { id: "response-test" },
+    });
     provider.cancelResponse();
+
+    const cancellationEvents = socket.sent
+      .map(
+        (message) =>
+          JSON.parse(message) as {
+            type?: string;
+            event_id?: string;
+            response_id?: string;
+          },
+      )
+      .filter((message) => message.type === "response.cancel");
+    expect(cancellationEvents).toHaveLength(1);
+    expect(cancellationEvents[0]).toMatchObject({
+      type: "response.cancel",
+      response_id: "response-test",
+      event_id: expect.any(String),
+    });
+
+    socket.emitMessage({
+      type: "error",
+      error: {
+        type: "invalid_request_error",
+        event_id: cancellationEvents[0]?.event_id,
+      },
+    });
+    expect(
+      events.filter((event) => event.type === "provider_error"),
+    ).toHaveLength(0);
 
     expect(
       socket.sent
