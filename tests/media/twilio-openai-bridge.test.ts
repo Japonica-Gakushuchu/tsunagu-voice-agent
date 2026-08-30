@@ -25,6 +25,7 @@ class FakeProvider implements RealtimeProviderSession {
   readonly connect = vi.fn(async (): Promise<void> => undefined);
   readonly startConversation = vi.fn();
   readonly requestResponse = vi.fn(() => true);
+  readonly requestBackchannel = vi.fn(() => true);
   readonly activateClosing = vi.fn();
   readonly appendInputAudio = vi.fn(() => true);
   readonly cancelResponse = vi.fn();
@@ -198,17 +199,85 @@ describe("TwilioOpenAiBridge", () => {
     bridge.handleSocketClosed();
   });
 
-  it("uses a short guard period when transcription has no punctuation", async () => {
+  it("uses a short backchannel when transcription has no punctuation", async () => {
+    vi.useFakeTimers();
+    const { bridge, provider, socket, streamSid } = await createLifecycleHarness();
+
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    provider.emit({ type: "user_transcript", text: "今日は元気です" });
+    await vi.advanceTimersByTimeAsync(599);
+    expect(provider.requestBackchannel).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(provider.requestBackchannel).toHaveBeenCalledOnce();
+    expect(provider.requestResponse).not.toHaveBeenCalled();
+
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "output_audio", payload: "base64-backchannel" });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    const markMessage = socket.sent
+      .map((message) => JSON.parse(message))
+      .find((message) => message.event === "mark");
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "mark",
+        streamSid,
+        mark: { name: markMessage.mark.name },
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(1_799);
+    expect(provider.requestResponse).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(provider.requestResponse).toHaveBeenCalledOnce();
+    bridge.handleSocketClosed();
+  });
+
+  it("keeps waiting when the caller continues after a backchannel", async () => {
+    vi.useFakeTimers();
+    const { bridge, provider, socket, streamSid } = await createLifecycleHarness();
+
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    provider.emit({ type: "user_transcript", text: "今日は元気です" });
+    await vi.advanceTimersByTimeAsync(600);
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "output_audio", payload: "base64-backchannel" });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    const markMessage = socket.sent
+      .map((message) => JSON.parse(message))
+      .find((message) => message.event === "mark");
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "mark",
+        streamSid,
+        mark: { name: markMessage.mark.name },
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    provider.emit({ type: "input_speech_started" });
+    await vi.advanceTimersByTimeAsync(800);
+    expect(provider.requestResponse).not.toHaveBeenCalled();
+    bridge.handleSocketClosed();
+  });
+
+  it("cancels a requested backchannel when speech resumes before response.created", async () => {
     vi.useFakeTimers();
     const { bridge, provider } = await createLifecycleHarness();
 
     provider.emit({ type: "input_speech_started" });
     provider.emit({ type: "input_speech_stopped" });
     provider.emit({ type: "user_transcript", text: "今日は元気です" });
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(provider.requestBackchannel).toHaveBeenCalledOnce();
+
+    provider.emit({ type: "input_speech_started" });
+    expect(provider.cancelResponse).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(provider.requestResponse).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(provider.requestResponse).toHaveBeenCalledOnce();
     bridge.handleSocketClosed();
   });
 

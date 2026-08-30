@@ -105,6 +105,7 @@ export interface RealtimeProviderSession {
   connect(): Promise<void>;
   startConversation(): void;
   requestResponse(): boolean;
+  requestBackchannel(): boolean;
   activateClosing(): void;
   appendInputAudio(base64Audio: string): boolean;
   cancelResponse(): void;

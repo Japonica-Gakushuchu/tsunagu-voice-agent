@@ -153,10 +153,27 @@ describe("OpenAiRealtimeProvider", () => {
       type: "response.create",
       response: { output_modalities: ["audio"] },
     });
+    socket.emitMessage({
+      type: "response.done",
+      response: { status: "completed" },
+    });
     expect(provider.requestResponse()).toBe(true);
     expect(JSON.parse(socket.sent[2] ?? "{}")).toMatchObject({
       type: "response.create",
       response: { output_modalities: ["audio"] },
+    });
+    socket.emitMessage({
+      type: "response.done",
+      response: { status: "completed" },
+    });
+    expect(provider.requestBackchannel()).toBe(true);
+    expect(JSON.parse(socket.sent[3] ?? "{}")).toMatchObject({
+      type: "response.create",
+      response: {
+        input: [],
+        output_modalities: ["audio"],
+        instructions: expect.stringContaining("短い相槌"),
+      },
     });
   });
 

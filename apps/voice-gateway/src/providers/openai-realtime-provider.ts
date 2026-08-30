@@ -276,23 +276,40 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
 
   startConversation(): void {
     if (this.#greetingRequested || this.#activeResponse) return;
-    this.#greetingRequested = true;
-    this.#send({
+    if (!this.#sendResponseCreate({
       type: "response.create",
       response: {
         output_modalities: ["audio"],
         instructions:
           "STATE 1 Greetingを今すぐ開始する。Tsunaguと名乗り、ご家族から紹介されたAIだと短く伝える。その後、今日を自由に話せる問いかけを1つだけする。",
       },
-    });
+    })) return;
+    this.#greetingRequested = true;
   }
 
   requestResponse(): boolean {
-    if (this.#activeResponse) return false;
-    return this.#send({
+    return this.#sendResponseCreate({
       type: "response.create",
       response: { output_modalities: ["audio"] },
     });
+  }
+
+  requestBackchannel(): boolean {
+    return this.#sendResponseCreate({
+      type: "response.create",
+      response: {
+        input: [],
+        output_modalities: ["audio"],
+        instructions:
+          "日本語で、ごく短い相槌を1つだけ話す。「うんうん」「はい」「ええ」のいずれかだけにする。質問、要約、回答、話題の追加はしない。",
+      },
+    });
+  }
+
+  #sendResponseCreate(event: Record<string, unknown>): boolean {
+    if (this.#activeResponse || !this.#send(event)) return false;
+    this.#activeResponse = true;
+    return true;
   }
 
   activateClosing(): void {

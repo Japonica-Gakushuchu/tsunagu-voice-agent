@@ -49,13 +49,16 @@ type ConversationStallCategory = "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H";
 
 type TranscriptEnding = "sentence_end" | "continuing" | "unknown";
 
-const RESPONSE_DELAY_MS: Readonly<Record<TranscriptEnding, number>> = {
+type ResponsePurpose = "conversation" | "backchannel";
+
+const RESPONSE_DELAY_MS: Readonly<Record<Exclude<TranscriptEnding, "unknown">, number>> = {
   sentence_end: 0,
   continuing: 2_500,
-  unknown: 1_000,
 };
 
 const TRANSCRIPT_FALLBACK_RESPONSE_DELAY_MS = 2_500;
+const UNKNOWN_ENDING_BACKCHANNEL_DELAY_MS = 600;
+const BACKCHANNEL_FOLLOW_UP_DELAY_MS = 1_800;
 
 function classifyTranscriptEnding(text: string): TranscriptEnding {
   const normalized = text.trim();
@@ -109,6 +112,8 @@ export class TwilioOpenAiBridge {
   #stageTimer: NodeJS.Timeout | undefined;
   #turnResponseTimer: NodeJS.Timeout | undefined;
   #awaitingUserTranscript = false;
+  #pendingResponsePurpose: ResponsePurpose | undefined;
+  #activeResponsePurpose: ResponsePurpose = "conversation";
   #finished = false;
 
   constructor(dependencies: TwilioOpenAiBridgeDependencies) {
@@ -327,6 +332,9 @@ export class TwilioOpenAiBridge {
       case "response_started":
         this.#clearTurnResponseTimer();
         this.#awaitingUserTranscript = false;
+        this.#activeResponsePurpose =
+          this.#pendingResponsePurpose ?? "conversation";
+        this.#pendingResponsePurpose = undefined;
         if (this.#responseInProgress) this.#logStall("D");
         this.#responseInProgress = true;
         this.#responseHasAudio = false;
@@ -373,9 +381,13 @@ export class TwilioOpenAiBridge {
           this.#completeTurnIfReady();
         }
         return;
-      case "input_speech_started":
+      case "input_speech_started": {
+        const responseTimerWasArmed = this.#turnResponseTimer !== undefined;
+        const wasAwaitingUserTranscript = this.#awaitingUserTranscript;
         this.#clearTurnResponseTimer();
         this.#awaitingUserTranscript = false;
+        const responseWasPending = this.#pendingResponsePurpose !== undefined;
+        this.#pendingResponsePurpose = undefined;
         if (
           this.#dependencies.debugDisableBargeIn &&
           this.#lifecycleState === "ASSISTANT_SPEAKING"
@@ -383,9 +395,17 @@ export class TwilioOpenAiBridge {
           this.#logTwilioEvent("twilio.overlap_speech.detected");
           return;
         }
-        if (this.#responseInProgress) {
-          this.#interruptions += 1;
+        if (
+          this.#responseInProgress ||
+          responseWasPending ||
+          (this.#lifecycleState === "WAITING_RESPONSE" &&
+            !responseTimerWasArmed &&
+            !wasAwaitingUserTranscript)
+        ) {
           this.#provider?.cancelResponse();
+        }
+        if (this.#responseInProgress || responseWasPending) {
+          this.#interruptions += 1;
           this.#responseInProgress = false;
           if (streamSid !== undefined && this.#responseHasAudio) {
             if (this.#send(createTwilioClearMessage(streamSid))) {
@@ -396,8 +416,10 @@ export class TwilioOpenAiBridge {
           }
           this.#playbackCompletionMark = undefined;
         }
+        this.#activeResponsePurpose = "conversation";
         this.#setLifecycleState("USER_SPEAKING");
         return;
+      }
       case "input_speech_stopped":
         this.#lastUserSpeechStoppedAtMs = Date.now();
         this.#awaitingUserTranscript = true;
@@ -415,7 +437,14 @@ export class TwilioOpenAiBridge {
         ) {
           this.#awaitingUserTranscript = false;
           const ending = classifyTranscriptEnding(event.text);
-          this.#scheduleTurnResponse(RESPONSE_DELAY_MS[ending]);
+          if (ending === "unknown") {
+            this.#scheduleTurnResponse(
+              UNKNOWN_ENDING_BACKCHANNEL_DELAY_MS,
+              "backchannel",
+            );
+          } else {
+            this.#scheduleTurnResponse(RESPONSE_DELAY_MS[ending]);
+          }
         }
         return;
       case "assistant_transcript":
@@ -487,9 +516,16 @@ export class TwilioOpenAiBridge {
     ) {
       return;
     }
+    const completedPurpose = this.#activeResponsePurpose;
     this.#responseHasAudio = false;
     this.#responseTerminal = false;
     this.#playbackCompleted = false;
+    this.#activeResponsePurpose = "conversation";
+    if (completedPurpose === "backchannel") {
+      this.#setLifecycleState("WAITING_RESPONSE");
+      this.#scheduleTurnResponse(BACKCHANNEL_FOLLOW_UP_DELAY_MS);
+      return;
+    }
     this.#setLifecycleState("IDLE");
   }
 
@@ -515,7 +551,10 @@ export class TwilioOpenAiBridge {
     }
   }
 
-  #scheduleTurnResponse(delayMs: number): void {
+  #scheduleTurnResponse(
+    delayMs: number,
+    purpose: ResponsePurpose = "conversation",
+  ): void {
     this.#clearTurnResponseTimer();
     const requestResponse = (): void => {
       this.#turnResponseTimer = undefined;
@@ -526,7 +565,15 @@ export class TwilioOpenAiBridge {
       ) {
         return;
       }
-      if (!this.#provider?.requestResponse()) this.#logStall("D");
+      this.#pendingResponsePurpose = purpose;
+      const requested =
+        purpose === "backchannel"
+          ? this.#provider?.requestBackchannel()
+          : this.#provider?.requestResponse();
+      if (!requested) {
+        this.#pendingResponsePurpose = undefined;
+        this.#logStall("D");
+      }
     };
     if (delayMs === 0) {
       requestResponse();
@@ -612,6 +659,7 @@ export class TwilioOpenAiBridge {
     }
     this.#clearTurnResponseTimer();
     this.#awaitingUserTranscript = false;
+    this.#pendingResponsePurpose = undefined;
     this.#clearStageDeadline();
     this.#unsubscribeProvider?.();
     this.#unsubscribeProvider = undefined;
