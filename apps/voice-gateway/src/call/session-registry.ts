@@ -4,7 +4,7 @@ import { CallStateMachine } from "./state-machine.js";
 
 export interface CallSession {
   id: string;
-  direction: "inbound";
+  direction: "inbound" | "outbound";
   startedAt: Date;
   stateMachine: CallStateMachine;
   claimed: boolean;
@@ -18,9 +18,17 @@ export class CallSessionRegistry {
   }
 
   createInbound(): CallSession {
+    return this.#create("inbound");
+  }
+
+  createOutbound(): CallSession {
+    return this.#create("outbound");
+  }
+
+  #create(direction: CallSession["direction"]): CallSession {
     const session: CallSession = {
       id: randomUUID(),
-      direction: "inbound",
+      direction,
       startedAt: new Date(),
       stateMachine: new CallStateMachine(),
       claimed: false,

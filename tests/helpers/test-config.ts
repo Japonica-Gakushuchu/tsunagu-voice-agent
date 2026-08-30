@@ -1,4 +1,5 @@
 import type { VoiceGatewayConfig } from "../../apps/voice-gateway/src/config.js";
+import { DEFAULT_MOCK_MEMORY } from "../../packages/conversation/src/tsunagu-conversation.js";
 
 export function createTestConfig(): VoiceGatewayConfig {
   return {
@@ -10,6 +11,14 @@ export function createTestConfig(): VoiceGatewayConfig {
     openAiApiKey: "test-openai-key",
     openAiRealtimeModel: "gpt-realtime-test",
     openAiRealtimeVoice: "marin",
-    maxCallDurationMs: 180_000,
+    conversationPresetName: "A_STANDARD",
+    mockMemory: DEFAULT_MOCK_MEMORY,
+    writeEvaluationArtifacts: false,
+    evaluationArtifactDirectory: "artifacts/test-realtime-evaluations",
+    debugRealtimeEventLogs: false,
+    debugServerVad: false,
+    debugSimplePrompt: false,
+    debugDisableBargeIn: false,
+    maxCallDurationMs: 330_000,
   };
 }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CallCompletedV1 } from "../../packages/contracts/src/call-completed-v1.js";
+import type { ConversationTranscriptReadyV1 } from "../../packages/contracts/src/conversation-transcript-ready-v1.js";
 import { CallSessionRegistry } from "../../apps/voice-gateway/src/call/session-registry.js";
 import { TwilioOpenAiBridge, type MediaSocket } from "../../apps/voice-gateway/src/media/twilio-openai-bridge.js";
 import type { SafeLogger } from "../../apps/voice-gateway/src/observability/safe-logger.js";
@@ -22,7 +23,9 @@ class FakeSocket implements MediaSocket {
 
 class FakeProvider implements RealtimeProviderSession {
   readonly connect = vi.fn(async (): Promise<void> => undefined);
-  readonly appendInputAudio = vi.fn();
+  readonly startConversation = vi.fn();
+  readonly activateClosing = vi.fn();
+  readonly appendInputAudio = vi.fn(() => true);
   readonly cancelResponse = vi.fn();
   readonly close = vi.fn();
   readonly unsubscribe = vi.fn(() => {
@@ -57,11 +60,57 @@ const silentLogger: SafeLogger = {
   error: vi.fn(),
 };
 
+const debugDefaults = {
+  debugRealtimeEventLogs: false,
+  debugDisableBargeIn: false,
+  debugSimplePrompt: false,
+} as const;
+
 function createStartedSession(sessions: CallSessionRegistry) {
   const session = sessions.createInbound();
   session.stateMachine.transition("validate_webhook");
   session.stateMachine.transition("request_stream");
   return session;
+}
+
+async function createLifecycleHarness() {
+  const sessions = new CallSessionRegistry();
+  const session = createStartedSession(sessions);
+  const provider = new FakeProvider();
+  const socket = new FakeSocket();
+  const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
+  const bridge = new TwilioOpenAiBridge({
+    ...debugDefaults,
+    debugRealtimeEventLogs: true,
+    socket,
+    sessions,
+    providerFactory: () => provider,
+    logger,
+    conversationPresetName: "A_STANDARD",
+    closingCueMs: 240_000,
+    maxCallDurationMs: 330_000,
+    onCompleted: vi.fn(),
+    onTranscriptReady: vi.fn(),
+  });
+  const streamSid = "MZ-stall-classification";
+  await bridge.handleMessage(
+    JSON.stringify({
+      event: "start",
+      streamSid,
+      start: { customParameters: { callSessionId: session.id } },
+    }),
+  );
+  return { bridge, provider, socket, logger, streamSid };
+}
+
+function expectStallCategory(
+  logger: SafeLogger,
+  category: "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H",
+): void {
+  expect(logger.error).toHaveBeenCalledWith(
+    "conversation_stall_detected",
+    expect.objectContaining({ stallCategory: category }),
+  );
 }
 
 describe("TwilioOpenAiBridge", () => {
@@ -75,12 +124,16 @@ describe("TwilioOpenAiBridge", () => {
     const provider = new FakeProvider();
     const socket = new FakeSocket();
     const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
       socket,
       sessions,
       providerFactory: () => provider,
       logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
       maxCallDurationMs: 180_000,
       onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
     });
 
     await bridge.handleMessage(
@@ -110,12 +163,16 @@ describe("TwilioOpenAiBridge", () => {
     const completed: CallCompletedV1[] = [];
     const providerFactory = vi.fn(() => provider);
     const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
       socket,
       sessions,
       providerFactory,
       logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
       maxCallDurationMs: 180_000,
       onCompleted: (event) => completed.push(event),
+      onTranscriptReady: vi.fn(),
     });
 
     await bridge.handleMessage(
@@ -135,6 +192,13 @@ describe("TwilioOpenAiBridge", () => {
       outcome: "incomplete",
       disconnect_reason: "media_stream_disconnected",
     });
+    expect(silentLogger.error).toHaveBeenCalledWith(
+      "conversation_stall_detected",
+      expect.objectContaining({
+        stallCategory: "H",
+        transportSide: "twilio_media",
+      }),
+    );
     expect(session.stateMachine.state).toBe("failed");
     expect(sessions.size).toBe(0);
   });
@@ -148,12 +212,16 @@ describe("TwilioOpenAiBridge", () => {
     const completed: CallCompletedV1[] = [];
     const providerFactory = vi.fn(() => provider);
     const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
       socket,
       sessions,
       providerFactory,
       logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
       maxCallDurationMs: 180_000,
       onCompleted: (event) => completed.push(event),
+      onTranscriptReady: vi.fn(),
     });
 
     await bridge.handleMessage(
@@ -182,12 +250,16 @@ describe("TwilioOpenAiBridge", () => {
       error: vi.fn(),
     };
     const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
       socket,
       sessions,
       providerFactory: () => provider,
       logger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
       maxCallDurationMs: 180_000,
       onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
     });
 
     await bridge.handleMessage(
@@ -223,12 +295,16 @@ describe("TwilioOpenAiBridge", () => {
     const completed: CallCompletedV1[] = [];
     const onCompleted = vi.fn((event: CallCompletedV1) => completed.push(event));
     const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
       socket,
       sessions,
       providerFactory: () => provider,
       logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
       maxCallDurationMs: 30_000,
       onCompleted,
+      onTranscriptReady: vi.fn(),
     });
 
     const startPromise = bridge.handleMessage(
@@ -271,12 +347,16 @@ describe("TwilioOpenAiBridge", () => {
     const socket = new FakeSocket();
     const onCompleted = vi.fn();
     const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
       socket,
       sessions,
       providerFactory: () => provider,
       logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
       maxCallDurationMs: 30_000,
       onCompleted,
+      onTranscriptReady: vi.fn(),
     });
 
     const startPromise = bridge.handleMessage(
@@ -295,5 +375,478 @@ describe("TwilioOpenAiBridge", () => {
 
     provider.resolveConnection();
     await startPromise;
+  });
+
+  it("starts the greeting and emits a restricted transcript event with UX metrics", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-29T00:00:00.000Z"));
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const transcriptEvents: ConversationTranscriptReadyV1[] = [];
+    const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket,
+      sessions,
+      providerFactory: () => provider,
+      logger,
+      conversationPresetName: "C_EMPATHETIC",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 330_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: (event) => transcriptEvents.push(event),
+    });
+
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "start",
+        streamSid: "MZrestricted-stream-sid",
+        start: { customParameters: { callSessionId: session.id } },
+      }),
+    );
+    expect(provider.startConversation).toHaveBeenCalledOnce();
+
+    provider.emit({ type: "input_speech_stopped" });
+    await vi.advanceTimersByTimeAsync(275);
+    provider.emit({ type: "output_audio", payload: "base64-audio" });
+    provider.emit({ type: "user_transcript", text: "今日はスーパーへ行ったよ" });
+    provider.emit({
+      type: "assistant_transcript",
+      text: "そうだったんですね。何かいいものはありました？",
+    });
+    provider.emit({ type: "input_speech_started" });
+    await bridge.handleMessage(
+      JSON.stringify({ event: "stop", streamSid: "MZrestricted-stream-sid" }),
+    );
+
+    expect(transcriptEvents).toHaveLength(1);
+    expect(transcriptEvents[0]?.data).toMatchObject({
+      call_session_id: session.id,
+      preset: "C_EMPATHETIC",
+      completion_reason: "remote_hangup",
+      metrics: {
+        user_turns: 1,
+        assistant_turns: 1,
+        average_assistant_response_length_chars: 23,
+        response_start_latency: { sample_count: 1, average_ms: 275 },
+        interruptions: 1,
+      },
+    });
+    expect(transcriptEvents[0]?.data.transcript).toEqual([
+      expect.objectContaining({
+        sequence: 1,
+        speaker: "user",
+        text: "今日はスーパーへ行ったよ",
+      }),
+      expect.objectContaining({
+        sequence: 2,
+        speaker: "assistant",
+        text: "そうだったんですね。何かいいものはありました？",
+      }),
+    ]);
+    const serializedTranscriptEvent = JSON.stringify(transcriptEvents[0]);
+    expect(serializedTranscriptEvent).not.toContain("MZrestricted-stream-sid");
+    expect(serializedTranscriptEvent).not.toContain("phone");
+    expect(serializedTranscriptEvent).not.toContain("api_key");
+    expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toContain(
+      "今日はスーパーへ行ったよ",
+    );
+  });
+
+  it("activates the closing state at the configured cue without forcing a response", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-29T00:00:00.000Z"));
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket,
+      sessions,
+      providerFactory: () => provider,
+      logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 1_000,
+      maxCallDurationMs: 30_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "start",
+        streamSid: "MZtest",
+        start: { customParameters: { callSessionId: session.id } },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(999);
+    expect(provider.activateClosing).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(provider.activateClosing).toHaveBeenCalledOnce();
+
+    bridge.handleSocketClosed();
+  });
+
+  it("completes five ordered turns three consecutive times without duplicate responses", async () => {
+    for (let run = 1; run <= 3; run += 1) {
+      const sessions = new CallSessionRegistry();
+      const session = createStartedSession(sessions);
+      const provider = new FakeProvider();
+      const socket = new FakeSocket();
+      const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
+      const transcripts: ConversationTranscriptReadyV1[] = [];
+      const bridge = new TwilioOpenAiBridge({
+        ...debugDefaults,
+        debugRealtimeEventLogs: true,
+        debugDisableBargeIn: true,
+        debugSimplePrompt: true,
+        socket,
+        sessions,
+        providerFactory: () => provider,
+        logger,
+        conversationPresetName: "A_STANDARD",
+        closingCueMs: 240_000,
+        maxCallDurationMs: 330_000,
+        onCompleted: vi.fn(),
+        onTranscriptReady: (event) => transcripts.push(event),
+      });
+      const streamSid = `MZ-lifecycle-${run}`;
+
+      await bridge.handleMessage(
+        JSON.stringify({
+          event: "start",
+          streamSid,
+          start: { customParameters: { callSessionId: session.id } },
+        }),
+      );
+
+      const completeAssistantResponse = async (): Promise<void> => {
+        provider.emit({ type: "response_started" });
+        provider.emit({ type: "output_audio", payload: "base64-audio" });
+        provider.emit({ type: "output_audio_done" });
+        provider.emit({ type: "response_finished", status: "completed" });
+        const marks = socket.sent
+          .map(
+            (message) =>
+              JSON.parse(message) as {
+                event?: string;
+                mark?: { name?: string };
+              },
+          )
+          .filter((message) => message.event === "mark");
+        const markName = marks[marks.length - 1]?.mark?.name;
+        expect(markName).toBeTypeOf("string");
+        await bridge.handleMessage(
+          JSON.stringify({
+            event: "mark",
+            streamSid,
+            mark: { name: markName },
+          }),
+        );
+      };
+
+      // Explicit Greeting must finish before normal VAD-created turns begin.
+      await completeAssistantResponse();
+
+      const userTurns = [
+        "こんにちは",
+        "今日はスーパーに行ったよ",
+        "魚を買ったよ",
+        "今日は焼いて食べるよ",
+        "そうだね",
+      ];
+      for (const [index, userText] of userTurns.entries()) {
+        await bridge.handleMessage(
+          JSON.stringify({
+            event: "media",
+            streamSid,
+            media: { payload: "base64-user-audio" },
+          }),
+        );
+        provider.emit({ type: "input_speech_started" });
+        provider.emit({ type: "input_speech_stopped" });
+        provider.emit({ type: "user_transcript", text: userText });
+        provider.emit({
+          type: "assistant_transcript",
+          text: `自然な返答${index + 1}`,
+        });
+        await completeAssistantResponse();
+      }
+
+      await bridge.handleMessage(JSON.stringify({ event: "stop", streamSid }));
+
+      expect(provider.appendInputAudio).toHaveBeenCalledTimes(5);
+      expect(provider.cancelResponse).not.toHaveBeenCalled();
+      const sentEvents = socket.sent.map((message) => JSON.parse(message));
+      expect(sentEvents.filter((event) => event.event === "media")).toHaveLength(6);
+      expect(sentEvents.filter((event) => event.event === "mark")).toHaveLength(6);
+      expect(sentEvents.filter((event) => event.event === "clear")).toHaveLength(0);
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(transcripts).toHaveLength(1);
+      expect(
+        transcripts[0]?.data.transcript.map(({ speaker }) => speaker),
+      ).toEqual([
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+      ]);
+      const stateTransitions = vi
+        .mocked(logger.info)
+        .mock.calls.filter(
+          ([event]) => event === "conversation_lifecycle_state_changed",
+        )
+        .map(([, fields]) => fields?.lifecycleState);
+      expect(stateTransitions.filter((state) => state === "IDLE")).toHaveLength(6);
+    }
+  });
+
+  it("drops overlap audio without cancellation or Twilio clear in no-barge mode", async () => {
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      debugDisableBargeIn: true,
+      socket,
+      sessions,
+      providerFactory: () => provider,
+      logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 330_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+    const streamSid = "MZ-no-barge";
+
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "start",
+        streamSid,
+        start: { customParameters: { callSessionId: session.id } },
+      }),
+    );
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "output_audio", payload: "assistant-audio" });
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "media",
+        streamSid,
+        media: { payload: "overlap-audio" },
+      }),
+    );
+    provider.emit({ type: "input_speech_started" });
+
+    expect(provider.appendInputAudio).not.toHaveBeenCalled();
+    expect(provider.cancelResponse).not.toHaveBeenCalled();
+    expect(socket.sent.map((message) => JSON.parse(message))).not.toContainEqual({
+      event: "clear",
+      streamSid,
+    });
+    bridge.handleSocketClosed();
+  });
+
+  it("reports category B when Twilio media cannot be appended to Realtime", async () => {
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    provider.appendInputAudio.mockReturnValue(false);
+    const socket = new FakeSocket();
+    const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket,
+      sessions,
+      providerFactory: () => provider,
+      logger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 330_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "start",
+        streamSid: "MZ-append-failure",
+        start: { customParameters: { callSessionId: session.id } },
+      }),
+    );
+    // Finish the greeting state so ordinary caller media is accepted.
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "media",
+        streamSid: "MZ-append-failure",
+        media: { payload: "caller-audio" },
+      }),
+    );
+
+    expect(logger.error).toHaveBeenCalledWith(
+      "conversation_stall_detected",
+      expect.objectContaining({ stallCategory: "B" }),
+    );
+    bridge.handleSocketClosed();
+  });
+
+  it("does not forward the same Twilio media sequence twice", async () => {
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      debugRealtimeEventLogs: true,
+      socket,
+      sessions,
+      providerFactory: () => provider,
+      logger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 330_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+    const streamSid = "MZ-deduplicate";
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "start",
+        streamSid,
+        start: { customParameters: { callSessionId: session.id } },
+      }),
+    );
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    const mediaMessage = JSON.stringify({
+      event: "media",
+      streamSid,
+      sequenceNumber: "7",
+      media: { chunk: "1", payload: "caller-audio" },
+    });
+
+    await bridge.handleMessage(mediaMessage);
+    await bridge.handleMessage(mediaMessage);
+
+    expect(provider.appendInputAudio).toHaveBeenCalledOnce();
+    expect(logger.info).toHaveBeenCalledWith(
+      "twilio_lifecycle_event",
+      expect.objectContaining({
+        twilioEventType: "twilio.media.duplicate_dropped",
+      }),
+    );
+    bridge.handleSocketClosed();
+  });
+
+  it("classifies missing Twilio media as A", async () => {
+    vi.useFakeTimers();
+    const { bridge, logger } = await createLifecycleHarness();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expectStallCategory(logger, "A");
+    bridge.handleSocketClosed();
+  });
+
+  it("classifies speech without speech_stopped as C", async () => {
+    vi.useFakeTimers();
+    const { bridge, provider, logger, streamSid } =
+      await createLifecycleHarness();
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "media",
+        streamSid,
+        media: { payload: "caller-audio" },
+      }),
+    );
+    provider.emit({ type: "input_speech_started" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expectStallCategory(logger, "C");
+    bridge.handleSocketClosed();
+  });
+
+  it("classifies speech_stopped without response creation as D", async () => {
+    vi.useFakeTimers();
+    const { bridge, provider, logger, streamSid } =
+      await createLifecycleHarness();
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "media",
+        streamSid,
+        media: { payload: "caller-audio" },
+      }),
+    );
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expectStallCategory(logger, "D");
+    bridge.handleSocketClosed();
+  });
+
+  it("classifies a response without output audio as E", async () => {
+    vi.useFakeTimers();
+    const { bridge, provider, logger, streamSid } =
+      await createLifecycleHarness();
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "media",
+        streamSid,
+        media: { payload: "caller-audio" },
+      }),
+    );
+    provider.emit({ type: "response_started" });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expectStallCategory(logger, "E");
+    bridge.handleSocketClosed();
+  });
+
+  it("classifies Twilio output send failure as F", async () => {
+    const { bridge, provider, socket, logger } = await createLifecycleHarness();
+    provider.emit({ type: "response_started" });
+    socket.readyState = 0;
+    provider.emit({ type: "output_audio", payload: "assistant-audio" });
+    expectStallCategory(logger, "F");
+    bridge.handleSocketClosed();
+  });
+
+  it("classifies missing Twilio playback mark acknowledgement as G", async () => {
+    vi.useFakeTimers();
+    const { bridge, provider, logger, streamSid } =
+      await createLifecycleHarness();
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "media",
+        streamSid,
+        media: { payload: "caller-audio" },
+      }),
+    );
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "output_audio", payload: "assistant-audio" });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expectStallCategory(logger, "G");
+    bridge.handleSocketClosed();
+  });
+
+  it("classifies a Realtime WebSocket disconnect as H", async () => {
+    const { provider, logger } = await createLifecycleHarness();
+    provider.emit({ type: "provider_disconnected" });
+    expectStallCategory(logger, "H");
+    expect(logger.error).toHaveBeenCalledWith(
+      "conversation_stall_detected",
+      expect.objectContaining({ transportSide: "openai_realtime" }),
+    );
   });
 });

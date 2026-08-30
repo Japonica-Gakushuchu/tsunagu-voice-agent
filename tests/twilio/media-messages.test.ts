@@ -24,6 +24,23 @@ describe("Twilio Media Stream message contract", () => {
     expect(stop?.event).toBe("stop");
   });
 
+  it("retains safe media sequence metadata for duplicate detection", () => {
+    expect(
+      parseTwilioMediaStreamMessage(
+        JSON.stringify({
+          event: "media",
+          streamSid: "MZtest",
+          sequenceNumber: "42",
+          media: { chunk: "40", payload: "base64-audio" },
+        }),
+      ),
+    ).toMatchObject({
+      event: "media",
+      sequenceNumber: "42",
+      media: { chunk: "40", payload: "base64-audio" },
+    });
+  });
+
   it("builds media, mark, and clear messages in Twilio's documented shape", () => {
     expect(JSON.parse(createTwilioMediaMessage("MZtest", "audio"))).toEqual({
       event: "media",

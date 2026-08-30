@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** Phase 1 implemented; manual call validation pending
-**Updated:** 2026-08-27
+**Status:** Phase 1 conversation UX implemented; manual call validation pending
+**Updated:** 2026-08-29
 
 ## 1. Purpose
 
@@ -86,7 +86,7 @@ Phase 1では着信だけを実装します。Voice webhookの署名検証に成
 
 Twilio側の音声形式やRealtime側の対応形式はProvider Adapter内へ閉じ込めます。変換が必要な場合も、会話・Safetyロジックへ音声形式の知識を漏らしません。
 
-Phase 1の第一経路は、Twilioの`audio/x-mulaw` 8kHzとOpenAIの`audio/pcmu`をBase64のまま中継します。OpenAI固有のWebSocket URL、`session.update`、`input_audio_buffer.append`、`response.output_audio.delta`はOpenAI Adapter内に限定します。Media Bridgeが扱うProvider eventはoutput audio、発話開始、response終了、provider error / disconnectだけです。
+Phase 1の第一経路は、Twilioの`audio/x-mulaw` 8kHzとOpenAIの`audio/pcmu`をBase64のまま中継します。OpenAI固有のWebSocket URL、`session.update`、`response.create`、`input_audio_buffer.append`、`response.output_audio.delta`はOpenAI Adapter内に限定します。Media Bridgeは音声、発話開始・終了、User / Assistant Transcript、response終了、provider error / disconnectをProvider eventとして扱います。
 
 状態Machineは次の正常経路を持ちます。
 
@@ -107,9 +107,13 @@ created -> webhook_validated -> stream_requested -> stream_connected
 
 人格は医療者ではなく、親しみやすく聞き上手な「つなぐAI」に固定します。速度や語彙は調整できますが、実在人物の声の複製や家族へのなりすましは行いません。
 
+Tsunagu Prompt v1はRole、Tone、User Context、Goals、Flow、Memory、Rules、Unclear Audio、Safety、Closingの短いSectionで構成します。`A_STANDARD`、`B_SLOW_PATIENT`、`C_EMPATHETIC`は人格を変えず、Semantic VAD eagerness、音声速度、返答token上限、深掘り・待ち方のRuleだけを変えます。Mock MemoryはRealtime session開始時のinstructionsへ注入しますが、関連時だけ使うよう明示します。通話開始後に`response.create`でGreetingを開始し、開始から4分でinstructionsをClosing stateへ更新します。最大通話時間は330秒です。
+
 ### 4.4 Post-call Analysis
 
 Realtime会話と分析を分離します。通話中は低遅延とSafetyを優先し、抽出・比較は通話後の冪等ジョブで行います。
+
+Phase 1ではUser / Assistant Transcriptを `conversation.transcript.ready.v1` としてRestricted in-process callbackへ渡します。`call.completed.v1`とは分離し、電話番号、Twilio SID、Stream SID、API Keyを含めません。一般Loggerには本文を出さず、Preset、duration、turn数、平均AI返答長、平均応答開始Latency、割り込み回数、終了理由だけを記録します。永続化と岡野さん側consumer接続は未実装です。
 
 ```text
 session ended
@@ -234,6 +238,7 @@ Voice Agentは家族画面やPush通知を直接操作しません。Outboxへ `
 最低限のイベント:
 
 - `call.completed.v1`
+- `conversation.transcript.ready.v1`（Restricted pipeline）
 - `observation.created.v1`
 - `change_signal.detected.v1`
 - `notification_candidate.created.v1`
@@ -302,6 +307,7 @@ Voice Agentは家族画面やPush通知を直接操作しません。Outboxへ `
 - Twilio Media Streamのone-time session claimに加えてedge/network制約を導入するか
 - Twilio `mark`を使った実再生位置とOpenAI conversation truncationの精密な同期方法
 - 日本語電話でのSemantic VAD設定、voice、model aliasの実測結果
+- Restricted Transcriptの永続化・アクセス制御・岡野さん側consumer transport
 
 これらは決定前にADRを追加します。
 

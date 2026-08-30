@@ -9,13 +9,15 @@
 
 ## 現在地
 
-**Phase 1: Twilio × OpenAI Realtime Call PoC（実通話検証前）**
+**Phase 1: Twilio × OpenAI Realtime Call PoC（会話UX実装済み・実通話検証前）**
 
 - [Architecture](docs/architecture.md)
 - [Roadmap](docs/roadmap.md)
 - [ADR-0001: リポジトリ境界とRealtime接続方式](docs/adr/0001-service-boundary-and-realtime-transport.md)
+- [Realtime conversation lifecycle debugging](docs/realtime-lifecycle-debugging.md)
+- [岡野さん側Transcript解析へのhandoff](docs/okano-analysis-handoff.md)
 
-Node.js / TypeScriptのVoice Gateway、`call.completed.v1`、通話状態Machine、Twilio署名検証、テスト番号allowlist、双方向Media Stream入口、OpenAI Realtime Provider Adapterを実装しています。自動発信、会話解析、Baseline、通知はまだ実装していません。外部サービス設定と実通話も未実施です。
+Node.js / TypeScriptのVoice Gateway、`call.completed.v1`、通話状態Machine、Twilio署名検証、テスト番号allowlist、双方向Media Stream入口、OpenAI Realtime Provider Adapter、Tsunagu Prompt v1、3つの会話Preset、Restricted Transcript契約を実装しています。自動発信、会話後の医療・Baseline解析、通知はまだ実装していません。外部サービス設定と実通話も未実施です。
 
 ## Phase 1セットアップ
 
@@ -39,11 +41,16 @@ cp .env.example .env
 | 変数 | 内容 |
 | --- | --- |
 | `PUBLIC_BASE_URL` | トンネルのHTTPS origin。末尾slashやpathなし |
+| `TWILIO_ACCOUNT_SID` | allowlist限定の明示的な手動テスト発信用 |
 | `TWILIO_AUTH_TOKEN` | Twilio webhook署名検証用Auth Token |
 | `TWILIO_ALLOWED_PHONE_NUMBERS` | 着信を許可するE.164番号。複数はcomma区切り |
 | `OPENAI_API_KEY` | サーバー側だけで使うAPI key |
 | `OPENAI_REALTIME_MODEL` | Realtimeモデル名 |
 | `OPENAI_REALTIME_VOICE` | Realtime音声名 |
+| `TSUNAGU_CONVERSATION_PRESET` | `A_STANDARD` / `DEBUG_A_LOW_EAGERNESS` / `B_SLOW_PATIENT` / `C_EMPATHETIC` |
+| `TSUNAGU_MOCK_MEMORY_JSON` | PoC用Memory JSON。本文ログへは出力しない |
+| `TSUNAGU_WRITE_EVALUATION_ARTIFACTS` | 同意済みPoC通話のRestricted評価artifact保存 |
+| `TSUNAGU_EVALUATION_ARTIFACT_DIR` | 評価artifact保存先。既定はgit対象外 |
 | `MAX_CALL_DURATION_SECONDS` | 最大通話時間。30〜600秒 |
 
 日本の電話番号は、国内番号先頭の`0`を外し、`+81`を付けます。例の実番号はリポジトリへ追加しないでください。
@@ -73,11 +80,92 @@ Twilio Consoleで対象番号のVoice設定を開き、着信時の処理を次�
 
 allowlistへ登録した電話からTwilio番号へ着信すると、固定のAI告知後に`wss://YOUR_PUBLIC_HOST/v1/twilio/media-stream`へ双方向Streamを開始します。allowlist外または署名不正の着信は拒否します。
 
-このPhaseではアウトバウンド発信を実装していません。実通話は費用・同意・Twilio/OpenAI設定を確認し、明示的な許可を得てから手動で行います。
+このPhaseではアウトバウンド発信を実装していません。Realtime会話UXの確認後、次Phaseで **Tsunagu → 高齢者へのOutbound Call** を実装予定です。実通話は費用・同意・Twilio/OpenAI設定を確認し、明示的な許可を得てから手動で行います。
+
+## A/B/C Realtime実電話比較
+
+Preset比較の前に、[Realtime lifecycle debugging](docs/realtime-lifecycle-debugging.md)の短いPrompt・no-barge構成で5ターン連続会話を3回通し、`semantic_vad`と`server_vad`を切り分けます。
+
+### 1. 比較用設定
+
+`.env`でPresetを1つ選びます。
+
+```env
+TSUNAGU_CONVERSATION_PRESET=A_STANDARD
+TSUNAGU_MOCK_MEMORY_JSON={"display_name":"みつこさん","recent_topics":["庭でトマトを育てている"],"hobbies":["家庭菜園"],"routine":["午前中に買い物へ行くことが多い"]}
+TSUNAGU_WRITE_EVALUATION_ARTIFACTS=true
+TSUNAGU_EVALUATION_ARTIFACT_DIR=artifacts/realtime-evaluations
+```
+
+2回目は`B_SLOW_PATIENT`、3回目は`C_EMPATHETIC`へ変更します。MemoryとScenarioの文言は変えません。
+
+### 2. GatewayとTunnelを起動
+
+Terminal 1:
+
+```bash
+cd /Users/kodairashun/tsunagu-ai-tech/tsunagu-voice-agent
+npm run dev
+```
+
+Terminal 2:
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:5050 --no-autoupdate
+```
+
+Quick Tunnel URLが変わった場合は、`.env`の`PUBLIC_BASE_URL`とTwilio Voice Webhookの両方を同じoriginへ更新します。
+
+### 3. 通話を開始
+
+現在の管理されたPoC環境では、直前に承認済みのallowlist限定・1回実行型の発信helperを使用できます。録音は無効で、実行ごとに明示的な確認値が必要です。
+
+```bash
+TSUNAGU_CONFIRM_OUTBOUND_TEST_CALL=YES npm run test-call:outbound
+```
+
+新しい発信先、スケジュール発信、再試行はこの比較では実装・使用しません。
+
+### 4. Preset反映を確認
+
+OpenAIが最初の`session.update`を受理して`session.updated`を返した後、Gatewayへ次の安全なログが出ます。
+
+```json
+{"event":"realtime_session_configured","preset":"A_STANDARD"}
+```
+
+API Key、電話番号、Twilio SID、Stream SID、Prompt本文はログへ出ません。`.env`変更後はGatewayを必ず再起動します。
+
+### 5. 評価artifactを確認
+
+通話終了後、一般Loggerには集計値だけが出て、Restricted本文は次へ保存されます。
+
+```text
+artifacts/realtime-evaluations/*.json
+```
+
+最新artifactを確認します。
+
+```bash
+evaluation_file=$(ls -t artifacts/realtime-evaluations/*.json | head -n 1)
+jq '{preset: .data.preset, duration_ms: .data.duration_ms, completion_reason: .data.completion_reason, metrics: .data.metrics, transcript: .data.transcript}' "$evaluation_file"
+```
+
+artifactにはUser / Assistant Transcript、Preset、duration、turn数、平均AI返答長、平均応答開始Latency、割り込み回数、終了理由が含まれます。電話番号、Twilio SID、Stream SID、API Keyは含みません。評価終了後の保持・削除は同意したPoC運用内で行います。
+
+### 6. 同じ手順を3回実施
+
+1. `A_STANDARD`へ設定、Gateway再起動、通話、artifact確認
+2. `B_SLOW_PATIENT`へ設定、Gateway再起動、通話、artifact確認
+3. `C_EMPATHETIC`へ設定、Gateway再起動、通話、artifact確認
+
+各通話では[Realtime Conversation Evaluation v1](docs/evaluation/realtime-conversation-evaluation-v1.md)の5 Scenarioを同じ順序・同じ文言・同じ沈黙時間で実施します。
 
 ### 5. 安全なログ
 
-Gatewayが記録するのはopaqueな内部session ID、状態、所要時間、終了理由だけです。電話番号、Twilio/OpenAI資格情報、生音声、会話全文、ProviderのCall/Stream SIDは記録しません。`call.completed.v1`にもこれらのRestricted dataを含めません。
+一般Loggerが記録するのはopaqueな内部session ID、Preset、状態、所要時間、turn数、平均AI返答長、応答開始Latency、割り込み回数、終了理由です。電話番号、Twilio/OpenAI資格情報、生音声、会話全文、ProviderのCall/Stream SIDは記録しません。
+
+ユーザー側・AI側のTranscriptは `call.completed.v1` へ追加せず、`conversation.transcript.ready.v1` として分離したRestricted callbackへ渡します。PoCでは永続化せず、岡野さん側の解析consumerを接続できるin-process contractまでです。
 
 ## Phase 1の構成
 
@@ -91,6 +179,7 @@ Twilio Voice webhook
        -> RealtimeProvider interface
        -> OpenAI Realtime WebSocket adapter
   -> call.completed.v1 (in-process callback only)
+  -> conversation.transcript.ready.v1 (restricted in-process callback only)
 ```
 
 TwilioのPCMU 8kHz Base64 payloadをOpenAIの`audio/pcmu`へそのまま渡します。AI音声も同形式でTwilioへ返し、発話割り込み時はOpenAIの生成をcancelしてTwilio bufferへ`clear`を送ります。音声payload自体は保存・ログ出力しません。
@@ -217,4 +306,4 @@ AIだけでは行わないこと:
 
 RoadmapのPhase 1として、次の最小PoCを作ります。
 
-管理された許可済み番号で、署名検証、AI告知、双方向音声、割り込み、最大時間、切断時の定型終了を実通話確認します。自動発信やPhase 2の解析へ進む前に、10回のテスト結果、遅延、費用、未再生音声のclear結果を記録します。
+管理された許可済み番号で、3つのPresetと[5つの会話Scenario](docs/evaluation/realtime-conversation-evaluation-v1.md)を実通話確認します。自動発信やPhase 2の解析へ進む前に、自然さ、質問攻め感、沈黙、遅延、費用、未再生音声のclear結果を記録します。会話UX確認後の次Phaseで、Tsunaguから高齢者へのOutbound Callを実装します。

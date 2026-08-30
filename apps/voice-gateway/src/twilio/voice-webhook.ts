@@ -44,11 +44,19 @@ export async function registerTwilioVoiceWebhook(
       return reply.code(401).type("text/plain").send("Unauthorized");
     }
 
-    if (!allowlist.allows(parameters.From)) {
+    const direction = parameters.Direction?.startsWith("outbound")
+      ? "outbound"
+      : "inbound";
+    const participantNumber =
+      direction === "outbound" ? parameters.To : parameters.From;
+    if (!allowlist.allows(participantNumber)) {
       return reply.code(403).type("text/plain").send("Forbidden");
     }
 
-    const session = input.sessions.createInbound();
+    const session =
+      direction === "outbound"
+        ? input.sessions.createOutbound()
+        : input.sessions.createInbound();
     session.stateMachine.transition("validate_webhook");
     session.stateMachine.transition("request_stream");
 

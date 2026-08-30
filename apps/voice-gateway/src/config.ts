@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+import {
+  conversationPresetNameSchema,
+  DEFAULT_MOCK_MEMORY,
+  mockMemorySchema,
+  type ConversationPresetName,
+  type MockMemory,
+} from "../../../packages/conversation/src/tsunagu-conversation.js";
+
 const e164PhoneNumber = z.string().regex(/^\+[1-9]\d{7,14}$/);
 
 const environmentSchema = z.object({
@@ -17,7 +25,30 @@ const environmentSchema = z.object({
   OPENAI_API_KEY: z.string().min(1),
   OPENAI_REALTIME_MODEL: z.string().min(1).default("gpt-realtime-2.1"),
   OPENAI_REALTIME_VOICE: z.string().min(1).default("marin"),
-  MAX_CALL_DURATION_SECONDS: z.coerce.number().int().min(30).max(600).default(180),
+  TSUNAGU_CONVERSATION_PRESET: conversationPresetNameSchema.default(
+    "A_STANDARD",
+  ),
+  TSUNAGU_MOCK_MEMORY_JSON: z
+    .string()
+    .min(1)
+    .default(JSON.stringify(DEFAULT_MOCK_MEMORY)),
+  TSUNAGU_WRITE_EVALUATION_ARTIFACTS: z
+    .enum(["true", "false"])
+    .default("false"),
+  TSUNAGU_EVALUATION_ARTIFACT_DIR: z
+    .string()
+    .min(1)
+    .default("artifacts/realtime-evaluations"),
+  DEBUG_REALTIME_EVENT_LOGS: z.enum(["true", "false"]).default("false"),
+  DEBUG_SERVER_VAD: z.enum(["true", "false"]).default("false"),
+  DEBUG_SIMPLE_PROMPT: z.enum(["true", "false"]).default("false"),
+  DEBUG_DISABLE_BARGE_IN: z.enum(["true", "false"]).default("false"),
+  MAX_CALL_DURATION_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(30)
+    .max(600)
+    .default(330),
 });
 
 export interface VoiceGatewayConfig {
@@ -29,6 +60,14 @@ export interface VoiceGatewayConfig {
   openAiApiKey: string;
   openAiRealtimeModel: string;
   openAiRealtimeVoice: string;
+  conversationPresetName: ConversationPresetName;
+  mockMemory: MockMemory;
+  writeEvaluationArtifacts: boolean;
+  evaluationArtifactDirectory: string;
+  debugRealtimeEventLogs: boolean;
+  debugServerVad: boolean;
+  debugSimplePrompt: boolean;
+  debugDisableBargeIn: boolean;
   maxCallDurationMs: number;
 }
 
@@ -58,6 +97,15 @@ export function loadVoiceGatewayConfig(
     }
   }
 
+  let mockMemory: MockMemory;
+  try {
+    mockMemory = mockMemorySchema.parse(
+      JSON.parse(result.data.TSUNAGU_MOCK_MEMORY_JSON),
+    );
+  } catch {
+    throw new ConfigurationError(["TSUNAGU_MOCK_MEMORY_JSON"]);
+  }
+
   return {
     host: result.data.HOST,
     port: result.data.PORT,
@@ -67,6 +115,16 @@ export function loadVoiceGatewayConfig(
     openAiApiKey: result.data.OPENAI_API_KEY,
     openAiRealtimeModel: result.data.OPENAI_REALTIME_MODEL,
     openAiRealtimeVoice: result.data.OPENAI_REALTIME_VOICE,
+    conversationPresetName: result.data.TSUNAGU_CONVERSATION_PRESET,
+    mockMemory,
+    writeEvaluationArtifacts:
+      result.data.TSUNAGU_WRITE_EVALUATION_ARTIFACTS === "true",
+    evaluationArtifactDirectory:
+      result.data.TSUNAGU_EVALUATION_ARTIFACT_DIR,
+    debugRealtimeEventLogs: result.data.DEBUG_REALTIME_EVENT_LOGS === "true",
+    debugServerVad: result.data.DEBUG_SERVER_VAD === "true",
+    debugSimplePrompt: result.data.DEBUG_SIMPLE_PROMPT === "true",
+    debugDisableBargeIn: result.data.DEBUG_DISABLE_BARGE_IN === "true",
     maxCallDurationMs: result.data.MAX_CALL_DURATION_SECONDS * 1_000,
   };
 }

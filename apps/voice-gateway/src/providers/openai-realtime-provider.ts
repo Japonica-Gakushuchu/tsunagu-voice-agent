@@ -1,5 +1,11 @@
 import WebSocket, { type ClientOptions, type RawData } from "ws";
 
+import {
+  buildDebugSimplePrompt,
+  buildTsunaguPrompt,
+  type ConversationPreset,
+  type MockMemory,
+} from "../../../../packages/conversation/src/tsunagu-conversation.js";
 import type {
   RealtimeProviderEvent,
   RealtimeProviderErrorCode,
@@ -7,6 +13,9 @@ import type {
   RealtimeProviderErrorParam,
   RealtimeProviderErrorType,
   RealtimeProviderEventListener,
+  RealtimeLifecycleEventType,
+  RealtimeResponseStatus,
+  RealtimeResponseStatusReason,
   RealtimeProviderSession,
 } from "./realtime-provider.js";
 
@@ -14,6 +23,11 @@ export interface OpenAiRealtimeProviderConfig {
   apiKey: string;
   model: string;
   voice: string;
+  preset: ConversationPreset;
+  memory: MockMemory;
+  debugRealtimeEventLogs: boolean;
+  debugServerVad: boolean;
+  debugSimplePrompt: boolean;
 }
 
 interface RealtimeWebSocket {
@@ -37,18 +51,29 @@ export interface OpenAiRealtimeProviderDependencies {
   connectionTimeoutMs?: number;
 }
 
-const SYSTEM_INSTRUCTIONS = `
-あなたは「つなぐAI」というAIの話し相手です。日本語で、短く、ゆっくり、親しみやすく話してください。
-質問攻めにせず、相手の話を遮らず、聞き取れないときは決めつけずに聞き返してください。
-医療診断、病名の推定、治療指示、緊急通報、家族への自動連絡は行わないでください。
-自分を人間、家族、医療従事者として表現しないでください。
-`.trim();
-
 type OpenAiServerEvent = {
   type?: unknown;
   delta?: unknown;
+  transcript?: unknown;
+  item_id?: unknown;
+  response?: unknown;
+  item?: unknown;
   error?: unknown;
 };
+
+const RESPONSE_STATUSES = new Set<RealtimeResponseStatus>([
+  "completed",
+  "cancelled",
+  "failed",
+  "incomplete",
+]);
+
+const RESPONSE_STATUS_REASONS = new Set<RealtimeResponseStatusReason>([
+  "turn_detected",
+  "client_cancelled",
+  "max_output_tokens",
+  "content_filter",
+]);
 
 const SAFE_ERROR_TYPES = new Set<RealtimeProviderErrorType>([
   "authentication_error",
@@ -77,13 +102,19 @@ const SAFE_ERROR_PARAMS = new Set<RealtimeProviderErrorParam>([
   "session",
   "session.audio.input.format.type",
   "session.audio.input.turn_detection.create_response",
+  "session.audio.input.turn_detection.eagerness",
   "session.audio.input.turn_detection.interrupt_response",
   "session.audio.input.turn_detection.type",
+  "session.audio.input.transcription.language",
+  "session.audio.input.transcription.model",
   "session.audio.output.format.type",
+  "session.audio.output.speed",
   "session.audio.output.voice",
   "session.instructions",
+  "session.max_output_tokens",
   "session.model",
   "session.output_modalities",
+  "session.reasoning.effort",
   "session.type",
 ]);
 
@@ -119,6 +150,13 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
   readonly #listeners = new Set<RealtimeProviderEventListener>();
   #socket: RealtimeWebSocket | undefined;
   #closedIntentionally = false;
+  #initialSessionAcknowledged = false;
+  #greetingRequested = false;
+  #activeResponse = false;
+  #responseAudioDeltaLogged = false;
+  #inputAudioAppendCount = 0;
+  #conversationItemSequence = 0;
+  readonly #assistantTranscriptItemIds = new Set<string>();
 
   constructor(
     config: OpenAiRealtimeProviderConfig,
@@ -189,6 +227,18 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
         }
       });
       socket.on("open", () => {
+        const turnDetection = this.#config.debugServerVad
+          ? {
+              type: "server_vad",
+              create_response: true,
+              interrupt_response: false,
+            }
+          : {
+              type: "semantic_vad",
+              eagerness: this.#config.preset.semanticVadEagerness,
+              create_response: true,
+              interrupt_response: false,
+            };
         this.#send({
           type: "session.update",
           session: {
@@ -198,30 +248,75 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
             audio: {
               input: {
                 format: { type: "audio/pcmu" },
-                turn_detection: {
-                  type: "semantic_vad",
-                  create_response: true,
-                  interrupt_response: false,
+                transcription: {
+                  model: "gpt-transcribe",
+                  language: "ja",
                 },
+                turn_detection: turnDetection,
               },
               output: {
                 format: { type: "audio/pcmu" },
                 voice: this.#config.voice,
+                speed: this.#config.preset.audioOutputSpeed,
               },
             },
-            instructions: SYSTEM_INSTRUCTIONS,
+            instructions: this.#config.debugSimplePrompt
+              ? buildDebugSimplePrompt()
+              : buildTsunaguPrompt({
+                  preset: this.#config.preset,
+                  memory: this.#config.memory,
+                }),
+            max_output_tokens: this.#config.preset.maxOutputTokens,
+            reasoning: { effort: "low" },
           },
         });
       });
     });
   }
 
-  appendInputAudio(base64Audio: string): void {
-    this.#send({ type: "input_audio_buffer.append", audio: base64Audio });
+  startConversation(): void {
+    if (this.#greetingRequested || this.#activeResponse) return;
+    this.#greetingRequested = true;
+    this.#send({
+      type: "response.create",
+      response: {
+        output_modalities: ["audio"],
+        instructions:
+          "STATE 1 Greetingを今すぐ開始する。Tsunaguと名乗り、ご家族から紹介されたAIだと短く伝える。その後、今日を自由に話せる問いかけを1つだけする。",
+      },
+    });
+  }
+
+  activateClosing(): void {
+    this.#send({
+      type: "session.update",
+      session: {
+        type: "realtime",
+        instructions: buildTsunaguPrompt({
+          preset: this.#config.preset,
+          memory: this.#config.memory,
+          closingRequested: true,
+        }),
+      },
+    });
+  }
+
+  appendInputAudio(base64Audio: string): boolean {
+    if (!this.#send({ type: "input_audio_buffer.append", audio: base64Audio })) {
+      return false;
+    }
+    this.#inputAudioAppendCount += 1;
+    if (
+      this.#inputAudioAppendCount === 1 ||
+      this.#inputAudioAppendCount % 50 === 0
+    ) {
+      this.#emitLifecycle("input_audio_buffer.append");
+    }
+    return true;
   }
 
   cancelResponse(): void {
-    this.#send({ type: "response.cancel" });
+    if (this.#activeResponse) this.#send({ type: "response.cancel" });
   }
 
   onEvent(listener: RealtimeProviderEventListener): () => void {
@@ -239,10 +334,12 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
     }
   }
 
-  #send(event: object): void {
+  #send(event: object): boolean {
     if (this.#socket?.readyState === WebSocket.OPEN) {
       this.#socket.send(JSON.stringify(event));
+      return true;
     }
+    return false;
   }
 
   #handleMessage(rawMessage: string):
@@ -260,17 +357,74 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
     }
 
     if (event.type === "session.updated") {
+      this.#emitLifecycle("session.updated");
+      if (!this.#initialSessionAcknowledged) {
+        this.#initialSessionAcknowledged = true;
+        this.#emit({
+          type: "session_configured",
+          preset: this.#config.preset.name,
+        });
+      }
       return { type: "session_updated" };
     } else if (
       event.type === "response.output_audio.delta" &&
       typeof event.delta === "string"
     ) {
+      if (!this.#responseAudioDeltaLogged) {
+        this.#responseAudioDeltaLogged = true;
+        this.#emitLifecycle("response.output_audio.delta");
+      }
       this.#emit({ type: "output_audio", payload: event.delta });
+    } else if (event.type === "response.output_audio.done") {
+      this.#emitLifecycle("response.output_audio.done");
+      this.#emit({ type: "output_audio_done" });
     } else if (event.type === "input_audio_buffer.speech_started") {
+      this.#emitLifecycle("input_audio_buffer.speech_started");
       this.#emit({ type: "input_speech_started" });
+    } else if (event.type === "input_audio_buffer.speech_stopped") {
+      this.#emitLifecycle("input_audio_buffer.speech_stopped");
+      this.#emit({ type: "input_speech_stopped" });
+    } else if (event.type === "conversation.item.added") {
+      const role = this.#extractConversationItemRole(event.item);
+      this.#conversationItemSequence += 1;
+      this.#emitLifecycle("conversation.item.added", {
+        ...(role === undefined ? {} : { itemRole: role }),
+        itemSequence: this.#conversationItemSequence,
+      });
+    } else if (
+      event.type === "conversation.item.input_audio_transcription.completed" &&
+      typeof event.transcript === "string"
+    ) {
+      this.#emitLifecycle(
+        "conversation.item.input_audio_transcription.completed",
+      );
+      this.#emitTranscript("user_transcript", event.transcript);
+    } else if (event.type === "response.created") {
+      this.#activeResponse = true;
+      this.#responseAudioDeltaLogged = false;
+      this.#emitLifecycle("response.created");
+      this.#emit({ type: "response_started" });
+    } else if (
+      event.type === "response.output_audio_transcript.done" &&
+      typeof event.transcript === "string"
+    ) {
+      this.#emitLifecycle("response.output_audio_transcript.done");
+      this.#emitAssistantTranscript(event.transcript, event.item_id);
     } else if (event.type === "response.done") {
-      this.#emit({ type: "response_finished" });
+      const { status, reason } = this.#extractResponseStatus(event.response);
+      this.#activeResponse = false;
+      this.#emitLifecycle("response.done", {
+        responseStatus: status,
+        ...(reason === undefined ? {} : { responseReason: reason }),
+      });
+      this.#extractAssistantTranscripts(event.response);
+      this.#emit({
+        type: "response_finished",
+        status,
+        ...(reason === undefined ? {} : { reason }),
+      });
     } else if (event.type === "error") {
+      this.#emitLifecycle("error");
       return {
         type: "provider_error",
         details: extractSafeErrorDetails(event.error),
@@ -283,5 +437,81 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
     for (const listener of this.#listeners) {
       listener(event);
     }
+  }
+
+  #emitTranscript(
+    type: "user_transcript" | "assistant_transcript",
+    transcript: string,
+  ): void {
+    const text = transcript.trim();
+    if (text.length > 0) this.#emit({ type, text });
+  }
+
+  #emitAssistantTranscript(transcript: string, itemId: unknown): void {
+    if (typeof itemId === "string") {
+      if (this.#assistantTranscriptItemIds.has(itemId)) return;
+      this.#assistantTranscriptItemIds.add(itemId);
+    }
+    this.#emitTranscript("assistant_transcript", transcript);
+  }
+
+  #extractAssistantTranscripts(response: unknown): void {
+    if (!isRecord(response) || !Array.isArray(response.output)) return;
+    for (const output of response.output) {
+      if (!isRecord(output) || !Array.isArray(output.content)) continue;
+      const transcript = output.content
+        .filter(isRecord)
+        .map((content) => content.transcript)
+        .find((value): value is string => typeof value === "string");
+      if (transcript !== undefined) {
+        this.#emitAssistantTranscript(transcript, output.id);
+      }
+    }
+  }
+
+  #extractConversationItemRole(
+    item: unknown,
+  ): "user" | "assistant" | "system" | undefined {
+    if (!isRecord(item)) return undefined;
+    return item.role === "user" ||
+      item.role === "assistant" ||
+      item.role === "system"
+      ? item.role
+      : undefined;
+  }
+
+  #extractResponseStatus(response: unknown): {
+    status: RealtimeResponseStatus;
+    reason?: RealtimeResponseStatusReason;
+  } {
+    if (!isRecord(response)) return { status: "unknown" };
+    const status = selectAllowlistedValue(response.status, RESPONSE_STATUSES);
+    const statusDetails = isRecord(response.status_details)
+      ? response.status_details
+      : undefined;
+    const reason = selectAllowlistedValue(
+      statusDetails?.reason,
+      RESPONSE_STATUS_REASONS,
+    );
+    return {
+      status: status ?? "unknown",
+      ...(reason === undefined ? {} : { reason }),
+    };
+  }
+
+  #emitLifecycle(
+    eventType: RealtimeLifecycleEventType,
+    details: Omit<
+      Extract<RealtimeProviderEvent, { type: "realtime_lifecycle" }>,
+      "type" | "eventType" | "occurredAt"
+    > = {},
+  ): void {
+    if (!this.#config.debugRealtimeEventLogs) return;
+    this.#emit({
+      type: "realtime_lifecycle",
+      eventType,
+      occurredAt: new Date().toISOString(),
+      ...details,
+    });
   }
 }

@@ -3,9 +3,12 @@ import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
 
 import type { CallCompletedV1 } from "../../../packages/contracts/src/call-completed-v1.js";
+import type { ConversationTranscriptReadyV1 } from "../../../packages/contracts/src/conversation-transcript-ready-v1.js";
+import { getConversationPreset } from "../../../packages/conversation/src/tsunagu-conversation.js";
 import { CallSessionRegistry } from "./call/session-registry.js";
 import type { VoiceGatewayConfig } from "./config.js";
 import { TwilioOpenAiBridge } from "./media/twilio-openai-bridge.js";
+import { EvaluationArtifactWriter } from "./observability/evaluation-artifact-writer.js";
 import { ConsoleSafeLogger, type SafeLogger } from "./observability/safe-logger.js";
 import { OpenAiRealtimeProvider } from "./providers/openai-realtime-provider.js";
 import type { RealtimeProviderFactory } from "./providers/realtime-provider.js";
@@ -21,6 +24,7 @@ export interface VoiceGatewayOptions {
   providerFactory?: RealtimeProviderFactory;
   logger?: SafeLogger;
   onCallCompleted?(event: CallCompletedV1): void;
+  onTranscriptReady?(event: ConversationTranscriptReadyV1): void;
 }
 
 export async function buildVoiceGateway(
@@ -30,6 +34,12 @@ export async function buildVoiceGateway(
   const app = Fastify({ logger: false });
   const sessions = options.sessions ?? new CallSessionRegistry();
   const logger = options.logger ?? new ConsoleSafeLogger();
+  const conversationPreset = getConversationPreset(
+    config.conversationPresetName,
+  );
+  const evaluationArtifactWriter = config.writeEvaluationArtifacts
+    ? new EvaluationArtifactWriter(config.evaluationArtifactDirectory)
+    : undefined;
   const providerFactory =
     options.providerFactory ??
     (() =>
@@ -37,6 +47,11 @@ export async function buildVoiceGateway(
         apiKey: config.openAiApiKey,
         model: config.openAiRealtimeModel,
         voice: config.openAiRealtimeVoice,
+        preset: conversationPreset,
+        memory: config.mockMemory,
+        debugRealtimeEventLogs: config.debugRealtimeEventLogs,
+        debugServerVad: config.debugServerVad,
+        debugSimplePrompt: config.debugSimplePrompt,
       }));
 
   await app.register(formbody);
@@ -70,8 +85,30 @@ export async function buildVoiceGateway(
         sessions,
         providerFactory,
         logger,
+        conversationPresetName: conversationPreset.name,
+        debugRealtimeEventLogs: config.debugRealtimeEventLogs,
+        debugDisableBargeIn: config.debugDisableBargeIn,
+        debugSimplePrompt: config.debugSimplePrompt,
+        closingCueMs: conversationPreset.closingCueMs,
         maxCallDurationMs: config.maxCallDurationMs,
         onCompleted: options.onCallCompleted ?? (() => undefined),
+        onTranscriptReady: (event) => {
+          if (evaluationArtifactWriter !== undefined) {
+            try {
+              evaluationArtifactWriter.write(event);
+              logger.info("evaluation_artifact_written", {
+                callSessionId: event.data.call_session_id,
+                preset: event.data.preset,
+              });
+            } catch {
+              logger.error("evaluation_artifact_failed", {
+                callSessionId: event.data.call_session_id,
+                preset: event.data.preset,
+              });
+            }
+          }
+          options.onTranscriptReady?.(event);
+        },
       });
       socket.on("message", (data) => {
         void bridge.handleMessage(data.toString());

@@ -10,6 +10,8 @@
   "scripts": {
     "build": "tsc",
     "dev": "node --import tsx apps/voice-gateway/src/index.ts",
+    "handoff:analysis": "node --import tsx scripts/export-analysis-handoff.ts",
+    "test-call:outbound": "node --import tsx scripts/place-outbound-test-call.ts",
     "start": "node dist/apps/voice-gateway/src/index.js",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",

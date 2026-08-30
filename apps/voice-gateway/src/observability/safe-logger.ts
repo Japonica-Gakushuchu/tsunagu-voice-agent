@@ -1,21 +1,63 @@
 import type { CallState } from "../call/state-machine.js";
+import type { ConversationPresetName } from "../../../../packages/conversation/src/tsunagu-conversation.js";
 import type {
+  RealtimeLifecycleEventType,
   RealtimeProviderErrorCode,
   RealtimeProviderErrorParam,
   RealtimeProviderErrorType,
+  RealtimeResponseStatus,
+  RealtimeResponseStatusReason,
 } from "../providers/realtime-provider.js";
 
 export type SafeLogEvent =
   | "call_state_changed"
   | "call_completed"
+  | "conversation_metrics_recorded"
+  | "realtime_session_configured"
+  | "realtime_lifecycle_event"
+  | "twilio_lifecycle_event"
+  | "conversation_lifecycle_state_changed"
+  | "conversation_stall_detected"
+  | "evaluation_artifact_written"
+  | "evaluation_artifact_failed"
   | "media_stream_rejected"
   | "realtime_provider_failed"
   | "gateway_started";
 
 export interface SafeLogFields {
   callSessionId?: string;
+  occurredAt?: string;
   state?: CallState;
+  lifecycleState?:
+    | "IDLE"
+    | "USER_SPEAKING"
+    | "WAITING_RESPONSE"
+    | "ASSISTANT_SPEAKING";
+  realtimeEventType?: RealtimeLifecycleEventType;
+  twilioEventType?:
+    | "twilio.stream.started"
+    | "twilio.media.received"
+    | "twilio.media.sent"
+    | "twilio.media.duplicate_dropped"
+    | "twilio.mark.sent"
+    | "twilio.mark.received"
+    | "twilio.clear.sent"
+    | "twilio.stream.stopped"
+    | "twilio.overlap_audio.dropped"
+    | "twilio.overlap_speech.detected";
+  conversationItemRole?: "user" | "assistant" | "system";
+  conversationItemSequence?: number;
+  responseStatus?: RealtimeResponseStatus;
+  responseReason?: RealtimeResponseStatusReason;
+  stallCategory?: "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H";
+  transportSide?: "twilio_media" | "openai_realtime";
   durationMs?: number;
+  preset?: ConversationPresetName;
+  userTurns?: number;
+  assistantTurns?: number;
+  averageAssistantResponseLengthChars?: number;
+  responseStartLatencyMs?: number | null;
+  interruptions?: number;
   outcome?: "completed" | "failed" | "incomplete";
   providerErrorType?: RealtimeProviderErrorType;
   providerErrorCode?: RealtimeProviderErrorCode;

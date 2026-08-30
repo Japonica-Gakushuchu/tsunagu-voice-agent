@@ -1,8 +1,8 @@
 # Roadmap
 
-**Status:** Proposed
+**Status:** Phase 1 implementation in progress; manual call validation pending
 
-**Updated:** 2026-08-27
+**Updated:** 2026-08-29
 
 ロードマップは「機能を全部作る順番」ではなく、危険な仮説から小さく検証する順番です。各Phaseは前のPhaseのExit Criteriaを満たしてから開始します。
 
@@ -52,6 +52,14 @@
 - [x] OpenAI Realtime Provider AdapterとPCMU bridge
 - [x] WebSocket / OpenAI切断時の自動再発信なしの安全終了
 - [x] Realtime接続待ちを含む絶対通話時間上限
+- [x] Tsunagu Prompt v1とA/B/C会話Preset
+- [x] Semantic VAD eagerness、音声速度、reasoning、返答token上限のPreset設定
+- [x] Realtime modelによる初回Greetingと4分時点のClosing cue
+- [x] User / Assistant TranscriptのRestricted contract分離
+- [x] 会話UX metrics（turn、返答長、Latency、割り込み、Preset、終了理由）
+- [x] 5 Scenarioの評価テンプレート
+- [x] session.updated後の安全なPreset確認ログ
+- [x] Restricted Transcript / Metricsのローカル評価artifact
 - [ ] 許可済み番号での手動PSTNテスト
 - [ ] barge-in、無音、最大時間、遅延、費用の実測
 - [ ] 10回の管理されたテスト記録
@@ -82,6 +90,26 @@
 - 失敗時に自動再発信しない
 - API key、電話番号、音声本文がログやGitに残らない
 - 往復遅延と通話コストを記録し、次Phaseへ進む判断ができる
+
+## Phase 1.5 — Tsunagu Outbound Call
+
+**Goal:** Realtime会話UXを実通話で確認した後、Tsunaguから許可済みの高齢者へ安全に発信できるようにする。
+
+### Planned Scope
+
+- Twilio Voice APIによる `Tsunagu → 高齢者` のOutbound Call
+- 発信先allowlist、本人同意、時間帯、頻度、費用上限
+- 不応答時の安全な終了と、再試行policy
+- 発信要求・結果のversioned contract
+- 手動発信から開始し、スケジュール発信は安全性確認後に判断
+
+### Entry Criteria
+
+- Phase 1の5 ScenarioをA/B/C Presetで比較済み
+- 3〜5分会話、沈黙待ち、聞き返し、Safety境界を実電話で確認済み
+- 電話番号・Transcript・Provider SIDのデータ境界をレビュー済み
+
+allowlist限定・明示確認必須のone-shot手動テストhelperだけを、2026-08-29の承認済み実電話確認で実装しました。スケジュール発信、再試行、複数宛先、通常運用のOutboundには進みません。
 
 ## Phase 2 — Conversation Design & Structured Extraction
 

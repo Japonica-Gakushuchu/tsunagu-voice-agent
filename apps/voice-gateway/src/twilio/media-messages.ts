@@ -20,8 +20,10 @@ const mediaMessageSchema = z
   .object({
     event: z.literal("media"),
     streamSid: z.string().min(1),
+    sequenceNumber: z.string().regex(/^\d+$/).optional(),
     media: z
       .object({
+        chunk: z.string().regex(/^\d+$/).optional(),
         payload: z.string().min(1),
       })
       .passthrough(),

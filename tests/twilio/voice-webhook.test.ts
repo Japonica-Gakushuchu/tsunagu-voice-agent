@@ -89,4 +89,67 @@ describe("Twilio voice webhook", () => {
     expect(response.body).toContain("接続を終了します");
     expect(sessions.size).toBe(1);
   });
+
+  it("allows a signed outbound call only when its destination is allowlisted", async () => {
+    const config = createTestConfig();
+    const sessions = new CallSessionRegistry();
+    app = await buildVoiceGateway(config, { sessions });
+    const parameters = {
+      From: "+15005550006",
+      To: "+815000000001",
+      Direction: "outbound-api",
+    };
+    const signature = twilio.getExpectedTwilioSignature(
+      config.twilioAuthToken,
+      `${config.publicBaseUrl}${TWILIO_VOICE_WEBHOOK_PATH}`,
+      parameters,
+    );
+
+    const response = await app.inject({
+      method: "POST",
+      url: TWILIO_VOICE_WEBHOOK_PATH,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-twilio-signature": signature,
+      },
+      payload: new URLSearchParams(parameters).toString(),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain("<Connect>");
+    expect(sessions.size).toBe(1);
+    const sessionId = response.body.match(/value="([0-9a-f-]{36})"/)?.[1];
+    expect(sessionId).toBeDefined();
+    const session = sessions.claim(sessionId ?? "");
+    expect(session?.direction).toBe("outbound");
+  });
+
+  it("rejects a signed outbound call to a destination outside the allowlist", async () => {
+    const config = createTestConfig();
+    const sessions = new CallSessionRegistry();
+    app = await buildVoiceGateway(config, { sessions });
+    const parameters = {
+      From: "+15005550006",
+      To: "+815000000002",
+      Direction: "outbound-api",
+    };
+    const signature = twilio.getExpectedTwilioSignature(
+      config.twilioAuthToken,
+      `${config.publicBaseUrl}${TWILIO_VOICE_WEBHOOK_PATH}`,
+      parameters,
+    );
+
+    const response = await app.inject({
+      method: "POST",
+      url: TWILIO_VOICE_WEBHOOK_PATH,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-twilio-signature": signature,
+      },
+      payload: new URLSearchParams(parameters).toString(),
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(sessions.size).toBe(0);
+  });
 });

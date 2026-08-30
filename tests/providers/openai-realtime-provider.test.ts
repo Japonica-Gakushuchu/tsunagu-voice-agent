@@ -3,6 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OpenAiRealtimeProvider } from "../../apps/voice-gateway/src/providers/openai-realtime-provider.js";
 import type { RealtimeProviderEvent } from "../../apps/voice-gateway/src/providers/realtime-provider.js";
+import {
+  DEFAULT_MOCK_MEMORY,
+  getConversationPreset,
+  type ConversationPresetName,
+} from "../../packages/conversation/src/tsunagu-conversation.js";
 
 class FakeRealtimeSocket {
   readyState: number = WebSocket.CONNECTING;
@@ -69,12 +74,23 @@ class FakeRealtimeSocket {
 function createProvider(
   socket: FakeRealtimeSocket,
   connectionTimeoutMs = 10_000,
+  debug: {
+    realtimeEventLogs?: boolean;
+    serverVad?: boolean;
+    simplePrompt?: boolean;
+    presetName?: ConversationPresetName;
+  } = {},
 ): OpenAiRealtimeProvider {
   return new OpenAiRealtimeProvider(
     {
       apiKey: "test-key",
       model: "gpt-realtime-2.1",
       voice: "marin",
+      preset: getConversationPreset(debug.presetName ?? "A_STANDARD"),
+      memory: DEFAULT_MOCK_MEMORY,
+      debugRealtimeEventLogs: debug.realtimeEventLogs ?? false,
+      debugServerVad: debug.serverVad ?? false,
+      debugSimplePrompt: debug.simplePrompt ?? false,
     },
     {
       createWebSocket: () => socket,
@@ -91,6 +107,8 @@ describe("OpenAiRealtimeProvider", () => {
   it("waits for session.updated before resolving the connection", async () => {
     const socket = new FakeRealtimeSocket();
     const provider = createProvider(socket);
+    const events: RealtimeProviderEvent[] = [];
+    provider.onEvent((event) => events.push(event));
     let connected = false;
     const connection = provider.connect().then(() => {
       connected = true;
@@ -107,12 +125,66 @@ describe("OpenAiRealtimeProvider", () => {
         type: "realtime",
         model: "gpt-realtime-2.1",
         output_modalities: ["audio"],
+        max_output_tokens: 400,
+        reasoning: { effort: "low" },
+        audio: {
+          input: {
+            transcription: { model: "gpt-transcribe", language: "ja" },
+            turn_detection: {
+              type: "semantic_vad",
+              eagerness: "medium",
+            },
+          },
+          output: { speed: 1, voice: "marin" },
+        },
       },
     });
 
     socket.emitMessage({ type: "session.updated", session: {} });
     await connection;
     expect(connected).toBe(true);
+    expect(events).toContainEqual({
+      type: "session_configured",
+      preset: "A_STANDARD",
+    });
+    provider.startConversation();
+    expect(JSON.parse(socket.sent[1] ?? "{}")).toMatchObject({
+      type: "response.create",
+      response: { output_modalities: ["audio"] },
+    });
+  });
+
+  it("applies DEBUG_A_LOW_EAGERNESS to session.update without changing A_STANDARD controls", async () => {
+    const socket = new FakeRealtimeSocket();
+    const provider = createProvider(socket, 10_000, {
+      presetName: "DEBUG_A_LOW_EAGERNESS",
+    });
+
+    const connection = provider.connect();
+    socket.emitOpen();
+
+    expect(JSON.parse(socket.sent[0] ?? "{}")).toMatchObject({
+      type: "session.update",
+      session: {
+        output_modalities: ["audio"],
+        max_output_tokens: 400,
+        reasoning: { effort: "low" },
+        audio: {
+          input: {
+            turn_detection: {
+              type: "semantic_vad",
+              eagerness: "low",
+              create_response: true,
+              interrupt_response: false,
+            },
+          },
+          output: { speed: 1, voice: "marin" },
+        },
+      },
+    });
+    socket.emitMessage({ type: "session.updated", session: {} });
+    await connection;
+    provider.close();
   });
 
   it("rejects an OpenAI error before session readiness with allowlisted details", async () => {
@@ -214,5 +286,272 @@ describe("OpenAiRealtimeProvider", () => {
       payload: "base64-audio",
     });
     provider.close();
+  });
+
+  it("uses the official minimal server_vad shape and the simple debug prompt", async () => {
+    const socket = new FakeRealtimeSocket();
+    const provider = createProvider(socket, 10_000, {
+      realtimeEventLogs: true,
+      serverVad: true,
+      simplePrompt: true,
+    });
+    const events: RealtimeProviderEvent[] = [];
+    provider.onEvent((event) => events.push(event));
+    const connection = provider.connect();
+
+    socket.emitOpen();
+    const sessionUpdate = JSON.parse(socket.sent[0] ?? "{}");
+    expect(sessionUpdate.session.audio.input.turn_detection).toEqual({
+      type: "server_vad",
+      create_response: true,
+      interrupt_response: false,
+    });
+    expect(sessionUpdate.session.instructions).toContain("返答は1〜2文");
+    expect(sessionUpdate.session.instructions).not.toContain("Memory");
+
+    socket.emitMessage({ type: "session.updated", session: {} });
+    await connection;
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "realtime_lifecycle",
+        eventType: "session.updated",
+      }),
+    );
+  });
+
+  it("emits the exact official response lifecycle and terminal status metadata", async () => {
+    const socket = new FakeRealtimeSocket();
+    const provider = createProvider(socket, 10_000, {
+      realtimeEventLogs: true,
+    });
+    const events: RealtimeProviderEvent[] = [];
+    provider.onEvent((event) => events.push(event));
+    const connection = provider.connect();
+
+    socket.emitOpen();
+    socket.emitMessage({ type: "session.updated", session: {} });
+    await connection;
+    expect(provider.appendInputAudio("base64-audio")).toBe(true);
+    socket.emitMessage({ type: "input_audio_buffer.speech_started" });
+    socket.emitMessage({ type: "input_audio_buffer.speech_stopped" });
+    socket.emitMessage({
+      type: "conversation.item.added",
+      item: { role: "user" },
+    });
+    socket.emitMessage({
+      type: "conversation.item.input_audio_transcription.completed",
+      transcript: "本文はライフサイクルログへ含めない",
+    });
+    socket.emitMessage({ type: "response.created", response: {} });
+    socket.emitMessage({
+      type: "response.output_audio.delta",
+      delta: "base64-audio",
+    });
+    socket.emitMessage({ type: "response.output_audio.done" });
+    socket.emitMessage({
+      type: "response.output_audio_transcript.done",
+      item_id: "assistant-item",
+      transcript: "短い返答",
+    });
+    socket.emitMessage({
+      type: "response.done",
+      response: {
+        status: "incomplete",
+        status_details: { reason: "max_output_tokens" },
+      },
+    });
+
+    const lifecycleTypes = events
+      .filter((event) => event.type === "realtime_lifecycle")
+      .map((event) => event.eventType);
+    expect(lifecycleTypes).toEqual([
+      "session.updated",
+      "input_audio_buffer.append",
+      "input_audio_buffer.speech_started",
+      "input_audio_buffer.speech_stopped",
+      "conversation.item.added",
+      "conversation.item.input_audio_transcription.completed",
+      "response.created",
+      "response.output_audio.delta",
+      "response.output_audio.done",
+      "response.output_audio_transcript.done",
+      "response.done",
+    ]);
+    expect(events).toContainEqual({
+      type: "response_finished",
+      status: "incomplete",
+      reason: "max_output_tokens",
+    });
+    expect(
+      events.find(
+        (event) =>
+          event.type === "realtime_lifecycle" &&
+          event.eventType === "conversation.item.added",
+      ),
+    ).toMatchObject({ itemRole: "user", itemSequence: 1 });
+  });
+
+  it("does not create a second greeting response while one is active", async () => {
+    const socket = new FakeRealtimeSocket();
+    const provider = createProvider(socket);
+    const connection = provider.connect();
+
+    socket.emitOpen();
+    socket.emitMessage({ type: "session.updated", session: {} });
+    await connection;
+    provider.startConversation();
+    provider.startConversation();
+    socket.emitMessage({ type: "response.created", response: {} });
+    provider.startConversation();
+
+    expect(
+      socket.sent
+        .map((message) => JSON.parse(message))
+        .filter((event) => event.type === "response.create"),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    { label: "semantic_vad", serverVad: false },
+    { label: "server_vad", serverVad: true },
+  ])(
+    "keeps five simulated turns ordered with $label",
+    async ({ serverVad }) => {
+      const socket = new FakeRealtimeSocket();
+      const provider = createProvider(socket, 10_000, {
+        realtimeEventLogs: true,
+        serverVad,
+        simplePrompt: true,
+      });
+      const events: RealtimeProviderEvent[] = [];
+      provider.onEvent((event) => events.push(event));
+      const connection = provider.connect();
+
+      socket.emitOpen();
+      socket.emitMessage({ type: "session.updated", session: {} });
+      await connection;
+      for (let turn = 1; turn <= 5; turn += 1) {
+        expect(provider.appendInputAudio(`audio-${turn}`)).toBe(true);
+        socket.emitMessage({ type: "input_audio_buffer.speech_started" });
+        socket.emitMessage({ type: "input_audio_buffer.speech_stopped" });
+        socket.emitMessage({
+          type: "conversation.item.added",
+          item: { role: "user" },
+        });
+        socket.emitMessage({ type: "response.created", response: {} });
+        socket.emitMessage({
+          type: "conversation.item.added",
+          item: { role: "assistant" },
+        });
+        socket.emitMessage({
+          type: "response.output_audio.delta",
+          delta: `response-audio-${turn}`,
+        });
+        socket.emitMessage({ type: "response.output_audio.done" });
+        socket.emitMessage({
+          type: "response.done",
+          response: { status: "completed" },
+        });
+      }
+
+      expect(
+        events.filter((event) => event.type === "response_started"),
+      ).toHaveLength(5);
+      expect(
+        events.filter((event) => event.type === "response_finished"),
+      ).toEqual(
+        Array.from({ length: 5 }, () => ({
+          type: "response_finished",
+          status: "completed",
+        })),
+      );
+      expect(
+        events
+          .flatMap((event) =>
+              event.type === "realtime_lifecycle" &&
+              event.eventType === "conversation.item.added"
+                ? [event.itemRole]
+                : [],
+          ),
+      ).toEqual([
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+      ]);
+    },
+  );
+
+  it("forwards both user and assistant transcripts without duplicating assistant text", async () => {
+    const socket = new FakeRealtimeSocket();
+    const provider = createProvider(socket);
+    const events: RealtimeProviderEvent[] = [];
+    provider.onEvent((event) => events.push(event));
+    const connection = provider.connect();
+
+    socket.emitOpen();
+    socket.emitMessage({ type: "session.updated", session: {} });
+    await connection;
+    socket.emitMessage({
+      type: "conversation.item.input_audio_transcription.completed",
+      transcript: "今日はスーパーに行ったよ",
+    });
+    socket.emitMessage({
+      type: "response.output_audio_transcript.done",
+      item_id: "assistant-item-1",
+      transcript: "そうだったんですね。何かいいものはありました？",
+    });
+    socket.emitMessage({
+      type: "response.done",
+      response: {
+        output: [
+          {
+            id: "assistant-item-1",
+            content: [
+              {
+                type: "audio",
+                transcript:
+                  "そうだったんですね。何かいいものはありました？",
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(events.filter((event) => event.type === "user_transcript")).toEqual([
+      { type: "user_transcript", text: "今日はスーパーに行ったよ" },
+    ]);
+    expect(
+      events.filter((event) => event.type === "assistant_transcript"),
+    ).toEqual([
+      {
+        type: "assistant_transcript",
+        text: "そうだったんですね。何かいいものはありました？",
+      },
+    ]);
+  });
+
+  it("updates the system instructions to the closing state", async () => {
+    const socket = new FakeRealtimeSocket();
+    const provider = createProvider(socket);
+    const connection = provider.connect();
+
+    socket.emitOpen();
+    socket.emitMessage({ type: "session.updated", session: {} });
+    await connection;
+    provider.activateClosing();
+
+    const closingUpdate = JSON.parse(socket.sent[1] ?? "{}");
+    expect(closingUpdate).toMatchObject({
+      type: "session.update",
+      session: { instructions: expect.stringContaining("STATE 5") },
+    });
   });
 });
