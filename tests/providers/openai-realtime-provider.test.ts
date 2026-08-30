@@ -162,7 +162,7 @@ describe("OpenAiRealtimeProvider", () => {
       type: "response.create",
       response: {
         output_modalities: ["audio"],
-        instructions: expect.stringContaining("原則1文"),
+        instructions: expect.stringContaining("通常2文"),
       },
     });
     socket.emitMessage({
@@ -408,7 +408,7 @@ describe("OpenAiRealtimeProvider", () => {
       create_response: false,
       interrupt_response: false,
     });
-    expect(sessionUpdate.session.instructions).toContain("返答は1〜2文");
+    expect(sessionUpdate.session.instructions).toContain("返答は通常2文");
     expect(sessionUpdate.session.instructions).not.toContain("Memory");
 
     socket.emitMessage({ type: "session.updated", session: {} });

@@ -299,7 +299,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
       response: {
         output_modalities: ["audio"],
         instructions:
-          "直前のUser Turn全体に対して1回だけ返答する。日本語で原則1文、長くても短い2文まで。短く共感してから、必要な場合だけ質問を1つする。相手の話を長く復唱・要約しない。分かりやすい日常語を使う。",
+          "直前のUser Turn全体に対して1回だけ返答する。日本語で通常2文、必要なら短い3文まで話す。まず共感し、相手が話した具体的な内容へ短く反応する。そのうえで、必要な場合だけ質問を1つする。一言だけで終わらせず、長い復唱や説明もしない。分かりやすい日常語を使う。",
       },
     });
   }
