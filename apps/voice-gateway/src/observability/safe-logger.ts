@@ -17,6 +17,7 @@ export type SafeLogEvent =
   | "realtime_lifecycle_event"
   | "twilio_lifecycle_event"
   | "conversation_lifecycle_state_changed"
+  | "logical_user_turn_event"
   | "conversation_stall_detected"
   | "evaluation_artifact_written"
   | "evaluation_artifact_failed"
@@ -47,6 +48,8 @@ export interface SafeLogFields {
     | "twilio.overlap_speech.detected";
   conversationItemRole?: "user" | "assistant" | "system";
   conversationItemSequence?: number;
+  action?: "started" | "finalized";
+  segmentCount?: number;
   responseStatus?: RealtimeResponseStatus;
   responseReason?: RealtimeResponseStatusReason;
   stallCategory?: "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H";

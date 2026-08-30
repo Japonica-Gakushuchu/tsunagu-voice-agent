@@ -160,7 +160,10 @@ describe("OpenAiRealtimeProvider", () => {
     expect(provider.requestResponse()).toBe(true);
     expect(JSON.parse(socket.sent[2] ?? "{}")).toMatchObject({
       type: "response.create",
-      response: { output_modalities: ["audio"] },
+      response: {
+        output_modalities: ["audio"],
+        instructions: expect.stringContaining("原則1文"),
+      },
     });
     socket.emitMessage({
       type: "response.done",
@@ -170,7 +173,9 @@ describe("OpenAiRealtimeProvider", () => {
     expect(JSON.parse(socket.sent[3] ?? "{}")).toMatchObject({
       type: "response.create",
       response: {
+        conversation: "none",
         input: [],
+        metadata: { purpose: "backchannel" },
         output_modalities: ["audio"],
         instructions: expect.stringContaining("短い相槌"),
       },

@@ -75,7 +75,9 @@ function createStartedSession(sessions: CallSessionRegistry) {
   return session;
 }
 
-async function createLifecycleHarness() {
+async function createLifecycleHarness(
+  onTranscriptReady: (event: ConversationTranscriptReadyV1) => void = vi.fn(),
+) {
   const sessions = new CallSessionRegistry();
   const session = createStartedSession(sessions);
   const provider = new FakeProvider();
@@ -92,7 +94,7 @@ async function createLifecycleHarness() {
     closingCueMs: 240_000,
     maxCallDurationMs: 330_000,
     onCompleted: vi.fn(),
-    onTranscriptReady: vi.fn(),
+    onTranscriptReady,
   });
   const streamSid = "MZ-stall-classification";
   await bridge.handleMessage(
@@ -157,56 +159,91 @@ describe("TwilioOpenAiBridge", () => {
     bridge.handleSocketClosed();
   });
 
-  it("responds immediately after a sentence-ending transcript", async () => {
+  it("does not answer a sentence-ending fragment before stable silence", async () => {
     vi.useFakeTimers();
     const { bridge, provider } = await createLifecycleHarness();
 
     provider.emit({ type: "input_speech_started" });
     provider.emit({ type: "input_speech_stopped" });
     provider.emit({ type: "user_transcript", text: "今日は元気です。" });
+    await vi.advanceTimersByTimeAsync(1_500);
 
-    expect(provider.requestResponse).toHaveBeenCalledOnce();
+    expect(provider.requestBackchannel).not.toHaveBeenCalled();
+    expect(provider.requestResponse).not.toHaveBeenCalled();
+    provider.emit({ type: "input_speech_started" });
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(provider.requestResponse).not.toHaveBeenCalled();
     bridge.handleSocketClosed();
   });
 
-  it("waits after a comma and cancels the response when speech resumes", async () => {
+  it("aggregates three speech segments before requesting one response", async () => {
     vi.useFakeTimers();
-    const { bridge, provider } = await createLifecycleHarness();
+    const transcriptEvents: ConversationTranscriptReadyV1[] = [];
+    const { bridge, provider, streamSid } = await createLifecycleHarness((event) =>
+      transcriptEvents.push(event),
+    );
 
     provider.emit({ type: "input_speech_started" });
     provider.emit({ type: "input_speech_stopped" });
-    provider.emit({ type: "user_transcript", text: "今日はね、" });
-    await vi.advanceTimersByTimeAsync(2_499);
+    provider.emit({ type: "user_transcript", text: "今日はスーパーに行ってね" });
+    await vi.advanceTimersByTimeAsync(1_500);
     expect(provider.requestResponse).not.toHaveBeenCalled();
-
-    provider.emit({ type: "input_speech_started" });
-    await vi.advanceTimersByTimeAsync(1);
-    expect(provider.requestResponse).not.toHaveBeenCalled();
-    bridge.handleSocketClosed();
-  });
-
-  it("responds after the continuation wait when speech does not resume", async () => {
-    vi.useFakeTimers();
-    const { bridge, provider } = await createLifecycleHarness();
 
     provider.emit({ type: "input_speech_started" });
     provider.emit({ type: "input_speech_stopped" });
-    provider.emit({ type: "user_transcript", text: "今日はね、" });
-    await vi.advanceTimersByTimeAsync(2_499);
+    provider.emit({ type: "user_transcript", text: "そこで昔の友達に会ったのよ" });
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(provider.requestResponse).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
+
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    provider.emit({ type: "user_transcript", text: "久しぶりだったから嬉しかったわ" });
+    await vi.advanceTimersByTimeAsync(2_200);
+    expect(provider.requestBackchannel).toHaveBeenCalledOnce();
+    expect(provider.requestResponse).not.toHaveBeenCalled();
+
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    await vi.advanceTimersByTimeAsync(1_300);
     expect(provider.requestResponse).toHaveBeenCalledOnce();
-    bridge.handleSocketClosed();
+
+    provider.emit({ type: "response_started" });
+    provider.emit({
+      type: "assistant_transcript",
+      text: "それは嬉しかったですね。久しぶりだったんですか？",
+    });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+
+    await bridge.handleMessage(JSON.stringify({ event: "stop", streamSid }));
+
+    expect(provider.requestResponse).toHaveBeenCalledOnce();
+    expect(provider.requestBackchannel).toHaveBeenCalledOnce();
+    expect(transcriptEvents).toHaveLength(1);
+    expect(transcriptEvents[0]?.data.transcript).toEqual([
+      expect.objectContaining({
+        sequence: 1,
+        speaker: "user",
+        text:
+          "今日はスーパーに行ってね\nそこで昔の友達に会ったのよ\n久しぶりだったから嬉しかったわ",
+      }),
+      expect.objectContaining({
+        sequence: 2,
+        speaker: "assistant",
+        text: "それは嬉しかったですね。久しぶりだったんですか？",
+      }),
+    ]);
   });
 
-  it("uses a short backchannel when transcription has no punctuation", async () => {
+  it("uses one short backchannel before finalizing after stable silence", async () => {
     vi.useFakeTimers();
     const { bridge, provider, socket, streamSid } = await createLifecycleHarness();
 
     provider.emit({ type: "input_speech_started" });
     provider.emit({ type: "input_speech_stopped" });
     provider.emit({ type: "user_transcript", text: "今日は元気です" });
-    await vi.advanceTimersByTimeAsync(599);
+    await vi.advanceTimersByTimeAsync(2_199);
     expect(provider.requestBackchannel).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(provider.requestBackchannel).toHaveBeenCalledOnce();
@@ -227,7 +264,7 @@ describe("TwilioOpenAiBridge", () => {
       }),
     );
 
-    await vi.advanceTimersByTimeAsync(1_799);
+    await vi.advanceTimersByTimeAsync(1_299);
     expect(provider.requestResponse).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(provider.requestResponse).toHaveBeenCalledOnce();
@@ -241,7 +278,7 @@ describe("TwilioOpenAiBridge", () => {
     provider.emit({ type: "input_speech_started" });
     provider.emit({ type: "input_speech_stopped" });
     provider.emit({ type: "user_transcript", text: "今日は元気です" });
-    await vi.advanceTimersByTimeAsync(600);
+    await vi.advanceTimersByTimeAsync(2_200);
     provider.emit({ type: "response_started" });
     provider.emit({ type: "output_audio", payload: "base64-backchannel" });
     provider.emit({ type: "output_audio_done" });
@@ -259,7 +296,7 @@ describe("TwilioOpenAiBridge", () => {
 
     await vi.advanceTimersByTimeAsync(1_000);
     provider.emit({ type: "input_speech_started" });
-    await vi.advanceTimersByTimeAsync(800);
+    await vi.advanceTimersByTimeAsync(3_500);
     expect(provider.requestResponse).not.toHaveBeenCalled();
     bridge.handleSocketClosed();
   });
@@ -271,12 +308,12 @@ describe("TwilioOpenAiBridge", () => {
     provider.emit({ type: "input_speech_started" });
     provider.emit({ type: "input_speech_stopped" });
     provider.emit({ type: "user_transcript", text: "今日は元気です" });
-    await vi.advanceTimersByTimeAsync(600);
+    await vi.advanceTimersByTimeAsync(2_200);
     expect(provider.requestBackchannel).toHaveBeenCalledOnce();
 
     provider.emit({ type: "input_speech_started" });
     expect(provider.cancelResponse).toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(3_500);
     expect(provider.requestResponse).not.toHaveBeenCalled();
     bridge.handleSocketClosed();
   });
@@ -617,6 +654,7 @@ describe("TwilioOpenAiBridge", () => {
   });
 
   it("completes five ordered turns three consecutive times without duplicate responses", async () => {
+    vi.useFakeTimers();
     for (let run = 1; run <= 3; run += 1) {
       const sessions = new CallSessionRegistry();
       const session = createStartedSession(sessions);
@@ -649,8 +687,13 @@ describe("TwilioOpenAiBridge", () => {
         }),
       );
 
-      const completeAssistantResponse = async (): Promise<void> => {
+      const completeAssistantResponse = async (
+        assistantText?: string,
+      ): Promise<void> => {
         provider.emit({ type: "response_started" });
+        if (assistantText !== undefined) {
+          provider.emit({ type: "assistant_transcript", text: assistantText });
+        }
         provider.emit({ type: "output_audio", payload: "base64-audio" });
         provider.emit({ type: "output_audio_done" });
         provider.emit({ type: "response_finished", status: "completed" });
@@ -695,11 +738,14 @@ describe("TwilioOpenAiBridge", () => {
         provider.emit({ type: "input_speech_started" });
         provider.emit({ type: "input_speech_stopped" });
         provider.emit({ type: "user_transcript", text: userText });
-        provider.emit({
-          type: "assistant_transcript",
-          text: `自然な返答${index + 1}`,
-        });
-        await completeAssistantResponse();
+        await vi.advanceTimersByTimeAsync(2_200);
+        expect(provider.requestBackchannel).toHaveBeenCalledTimes(index + 1);
+        provider.emit({ type: "response_started" });
+        provider.emit({ type: "output_audio_done" });
+        provider.emit({ type: "response_finished", status: "completed" });
+        await vi.advanceTimersByTimeAsync(1_300);
+        expect(provider.requestResponse).toHaveBeenCalledTimes(index + 1);
+        await completeAssistantResponse(`自然な返答${index + 1}`);
       }
 
       await bridge.handleMessage(JSON.stringify({ event: "stop", streamSid }));
@@ -897,7 +943,7 @@ describe("TwilioOpenAiBridge", () => {
       }),
     );
     provider.emit({ type: "input_speech_started" });
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(65_000);
     expectStallCategory(logger, "C");
     bridge.handleSocketClosed();
   });

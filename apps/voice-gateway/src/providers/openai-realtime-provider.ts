@@ -290,7 +290,11 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
   requestResponse(): boolean {
     return this.#sendResponseCreate({
       type: "response.create",
-      response: { output_modalities: ["audio"] },
+      response: {
+        output_modalities: ["audio"],
+        instructions:
+          "直前のUser Turn全体に対して1回だけ返答する。日本語で原則1文、長くても短い2文まで。短く共感してから、必要な場合だけ質問を1つする。相手の話を長く復唱・要約しない。分かりやすい日常語を使う。",
+      },
     });
   }
 
@@ -298,7 +302,9 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
     return this.#sendResponseCreate({
       type: "response.create",
       response: {
+        conversation: "none",
         input: [],
+        metadata: { purpose: "backchannel" },
         output_modalities: ["audio"],
         instructions:
           "日本語で、ごく短い相槌を1つだけ話す。「うんうん」「はい」「ええ」のいずれかだけにする。質問、要約、回答、話題の追加はしない。",
