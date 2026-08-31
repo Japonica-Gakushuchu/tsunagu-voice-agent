@@ -36,20 +36,31 @@ describe("Tsunagu Prompt v1", () => {
     expect(prompt).toContain("40〜60日本語文字");
     expect(prompt).toContain("最大80文字以内");
     expect(prompt).toContain("全項目を埋めようとしない");
-    expect(prompt).toContain("覚えてくれている感覚");
+    expect(prompt).toContain("関連するMemoryを最大1つ");
   });
 
-  it("renders current goal state without turning missing goals into a quota", () => {
+  it("renders only observed goals so missing goals do not become a question list", () => {
     const state = createConversationGoalState();
     state.outing = "observed";
     state.recent_events = "observed";
 
     const instructions = buildConversationResponseInstructions(state);
 
-    expect(instructions).toContain("outing=observed");
-    expect(instructions).toContain("meal=unknown");
-    expect(instructions).toContain("unknownだけを理由に質問しない");
-    expect(instructions).toContain("質問は必要な場合だけ1つ");
+    expect(instructions).toContain("observed: outing, recent_events");
+    expect(instructions).not.toContain("meal=unknown");
+    expect(instructions).not.toContain("sleep=unknown");
+    expect(instructions).toContain("質問のチェックリストではない");
+    expect(instructions).toContain("質問は0〜1個");
+    expect(instructions).toContain("つながりがなければ話題を変えない");
+  });
+
+  it("renders none instead of listing every missing goal", () => {
+    const instructions = buildConversationResponseInstructions(
+      createConversationGoalState(),
+    );
+
+    expect(instructions).toContain("observed: none");
+    expect(instructions).not.toContain("unknown");
   });
 
   it("encodes the five scenario guardrails without a checklist flow", () => {
@@ -64,6 +75,9 @@ describe("Tsunagu Prompt v1", () => {
     expect(prompt).toContain("医学的な診断");
     expect(prompt).toContain("まず短く共感");
     expect(prompt).toContain("チェックリストとして読み上げない");
+    expect(prompt).toContain("Trigger: 現在の話題とMemoryが明確に関連するときだけ使う");
+    expect(prompt).toContain("Goalを埋める目的では使わない");
+    expect(prompt).not.toContain("答えを必ず深掘りする");
   });
 
   it("keeps the three preset controls distinct", () => {

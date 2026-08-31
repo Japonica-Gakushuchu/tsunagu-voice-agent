@@ -57,17 +57,37 @@ Goal coverageは取得ノルマではありません。会話から明示的に�
 
 ## Before / After comparison
 
-同一Scenario、Preset、Voice、VAD、Memoryで比較します。
+同一Scenario、Preset、Voice、VAD、Memoryで比較します。Beforeは実装前の正常終了5通話の参考集計です。Afterは実電話を再開し、同条件のartifactが揃うまで空欄のままにします。
 
 | 指標 | Before | After |
 | --- | ---: | ---: |
-| AI平均発話長 |  |  |
-| AI最大発話長 |  |  |
-| 1ターン平均質問数 |  |  |
-| Life Context Coverage |  |  |
-| User Turn数 |  |  |
-| AI Turn数 |  |  |
+| AI平均発話長 | 47 |  |
+| AI最大発話長 | 97 |  |
+| 80文字超過turn数 | 1 |  |
+| 1ターン平均質問数 | 0.76 |  |
+| 複数質問turn数 | 1 |  |
+| User / AI turn数 | 22 / 25 |  |
+| meal coverage | 1 / 5 |  |
+| sleep coverage | 0 / 5 |  |
+| outing coverage | 2 / 5 |  |
+| mood coverage | 0 / 5 |  |
+| activity coverage | 3 / 5 |  |
+| health_self_report coverage | 1 / 5 |  |
+| recent_events coverage | 5 / 5 |  |
 | 主観Naturalness（1〜5） |  |  |
+
+Coverageの増加だけを改善とは判定しません。発話長、質問数、話題転換、Memoryの自然さ、主観Naturalnessを合わせて評価します。
+
+## Local policy scenarios
+
+ネットワークを使わないpolicy contractテストは `tests/conversation/conversation-policy-scenarios.test.ts` にあります。これはRealtime modelの返答品質を再現するテストではなく、Goal状態、Promptの判断条件、代表応答に対する文字数・質問数metricsを検証します。
+
+1. A スーパー: outingをobservedにし、mealやsleepを次の質問候補として列挙しない。
+2. B 野菜と昼食: 前turnのoutingを維持し、明示されたmealをobservedにする。代表応答は質問1つ以内。
+3. C 暑さと庭: activityをobservedにし、トマトMemoryは関連時だけ使う規則を確認する。
+4. D 食欲低下: mealとhealth_self_reportをobservedにする。診断せず、短い共感と質問1つ以内。
+5. E 趣味のみ: 未取得Goalを埋める質問へ移らず、unknownのまま終了できる。
+6. F 長い発話: 長い要約や復唱をせず、代表応答を1〜2文・80文字以内・質問1つ以内に保つ。
 
 ## Test scenarios
 

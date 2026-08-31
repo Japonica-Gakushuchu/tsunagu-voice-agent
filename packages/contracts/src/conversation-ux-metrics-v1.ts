@@ -58,11 +58,16 @@ export interface CreateConversationUxMetricsV1Input {
 function countQuestions(text: string): number {
   const explicitQuestionMarks = [...text.matchAll(/[？?]/g)].length;
   const withoutMarkedQuestions = text.replace(/[^。！？!?]*[？?]/g, "");
-  const unmarkedQuestionEndings = [
-    ...withoutMarkedQuestions.matchAll(
-      /(?:です|ます|でした|ました|でしょう|だろう)?か(?:ね|な)?(?:[。！!]|$)/g,
-    ),
-  ].length;
+  const unmarkedQuestionEndings = withoutMarkedQuestions
+    .split(/[。！!\n]+/)
+    .map((sentence) => sentence.trim())
+    .filter(
+      (sentence) =>
+        sentence !== "そうですか" &&
+        /(?:です|ます|でした|ました|でしょう|だろう)?か(?:ね|な)?$/.test(
+          sentence,
+        ),
+    ).length;
   return explicitQuestionMarks + unmarkedQuestionEndings;
 }
 

@@ -174,10 +174,10 @@ describe("OpenAiRealtimeProvider", () => {
       },
     });
     expect(JSON.parse(socket.sent[2] ?? "{}").response.instructions).toContain(
-      "outing=observed",
+      "observed: outing",
     );
     expect(JSON.parse(socket.sent[2] ?? "{}").response.instructions).toContain(
-      "unknownだけを理由に質問しない",
+      "質問のチェックリストではない",
     );
     socket.emitMessage({
       type: "response.done",
