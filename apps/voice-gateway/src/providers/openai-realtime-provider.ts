@@ -287,7 +287,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
       response: {
         output_modalities: ["audio"],
         instructions:
-          "STATE 1 Greetingを今すぐ開始する。Tsunaguと名乗り、ご家族から紹介されたAIだと短く伝える。その後、今日を自由に話せる問いかけを1つだけする。",
+          "Greetingとして「こんにちは、つなぐです。今日はどんな一日でしたか？」とだけ話す。説明や自己紹介を追加しない。",
       },
     })) return;
     this.#greetingRequested = true;

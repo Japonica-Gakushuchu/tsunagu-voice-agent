@@ -12,8 +12,7 @@ import { createTwilioMediaStreamUrl } from "./media-stream-url.js";
 
 export const TWILIO_VOICE_WEBHOOK_PATH = "/v1/twilio/voice";
 
-const AI_DISCLOSURE =
-  "この電話は、つなぐAIとの会話です。医療診断や緊急通報を行うサービスではありません。";
+const AI_DISCLOSURE = "つなぐAIとの会話です。";
 const SAFE_ENDING = "接続を終了します。ご利用ありがとうございました。";
 
 export async function registerTwilioVoiceWebhook(

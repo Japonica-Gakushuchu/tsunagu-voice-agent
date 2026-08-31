@@ -151,7 +151,12 @@ describe("OpenAiRealtimeProvider", () => {
     provider.startConversation();
     expect(JSON.parse(socket.sent[1] ?? "{}")).toMatchObject({
       type: "response.create",
-      response: { output_modalities: ["audio"] },
+      response: {
+        output_modalities: ["audio"],
+        instructions: expect.stringContaining(
+          "こんにちは、つなぐです。今日はどんな一日でしたか？",
+        ),
+      },
     });
     socket.emitMessage({
       type: "response.done",
