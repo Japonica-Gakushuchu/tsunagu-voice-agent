@@ -165,7 +165,9 @@ describe("OpenAiRealtimeProvider", () => {
     });
     const goalState = createConversationGoalState();
     goalState.outing = "observed";
-    expect(provider.requestResponse({ goalState })).toBe(true);
+    expect(
+      provider.requestResponse({ goalState, endingAction: "continue" }),
+    ).toBe(true);
     expect(JSON.parse(socket.sent[2] ?? "{}")).toMatchObject({
       type: "response.create",
       response: {
@@ -668,6 +670,15 @@ describe("OpenAiRealtimeProvider", () => {
     expect(closingUpdate).toMatchObject({
       type: "session.update",
       session: { instructions: expect.stringContaining("STATE 5") },
+    });
+
+    provider.resumeConversation();
+    const resumedUpdate = JSON.parse(socket.sent[2] ?? "{}");
+    expect(resumedUpdate).toMatchObject({
+      type: "session.update",
+      session: {
+        instructions: expect.not.stringContaining("STATE 5 candidate"),
+      },
     });
   });
 });

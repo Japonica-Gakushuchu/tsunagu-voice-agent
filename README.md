@@ -105,7 +105,9 @@ DEBUG_SIMPLE_PROMPT=false
 同意済み通話の終了後、Restricted directoryへ次の2 artifactを保存します。
 
 - `conversation.transcript.ready.v1`: Transcriptと既存通話metrics
-- `conversation.ux.metrics.v1`: Transcript本文を含まない、発話長・質問数・Goal coverage metrics
+- `conversation.ux.metrics.v1`: Transcript本文を含まない、発話長・質問数・Goal coverage・自然終了metrics
+
+自然終了metricsは、closing発話文字数、明示的goodbye、soft closing後の会話継続、abrupt ending、closing retry回数を記録します。
 
 ### 2. GatewayとTunnelを起動
 

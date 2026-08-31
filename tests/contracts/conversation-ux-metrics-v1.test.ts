@@ -76,6 +76,16 @@ describe("conversation.ux.metrics.v1", () => {
         health_self_report: false,
         recent_events: true,
       },
+      conversation_end: {
+        explicit_goodbye_observed: false,
+        ended_after_explicit_goodbye: false,
+        soft_closing_offered: false,
+        continued_after_soft_closing: false,
+        abrupt_ending: false,
+        closing_attempts: 0,
+        closing_retry_count: 0,
+        closing_response_length_chars: null,
+      },
     });
     const serialized = JSON.stringify(event);
     expect(serialized).not.toContain("今日はスーパーに行ったよ");

@@ -65,6 +65,13 @@ export interface SafeLogFields {
   averageQuestionsPerAssistantTurn?: number;
   maximumQuestionsInOneTurn?: number;
   multiQuestionTurns?: number;
+  closingResponseLengthChars?: number | null;
+  explicitGoodbyeObserved?: boolean;
+  endedAfterExplicitGoodbye?: boolean;
+  softClosingOffered?: boolean;
+  continuedAfterSoftClosing?: boolean;
+  abruptEnding?: boolean;
+  closingRetryCount?: number;
   goalCoverage?: ConversationGoalCoverage;
   responseStartLatencyMs?: number | null;
   interruptions?: number;
@@ -78,6 +85,7 @@ export interface SafeLogFields {
     | "invalid_media_event"
     | "media_stream_disconnected"
     | "realtime_provider_error"
+    | "natural_conversation_end"
     | "maximum_duration_reached"
     | "gateway_shutdown"
     | "remote_hangup"

@@ -5,6 +5,10 @@ import { createConversationTranscriptReadyV1 } from "../../../../packages/contra
 import type { ConversationUxMetricsV1 } from "../../../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import { createConversationUxMetricsV1 } from "../../../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import { ConversationGoalTracker } from "../../../../packages/conversation/src/conversation-goals.js";
+import {
+  ConversationEndingController,
+  type ConversationEndingResponseAction,
+} from "../../../../packages/conversation/src/conversation-ending.js";
 import type { ConversationPresetName } from "../../../../packages/conversation/src/tsunagu-conversation.js";
 import type { CallSession } from "../call/session-registry.js";
 import type { CallSessionRegistry } from "../call/session-registry.js";
@@ -57,6 +61,8 @@ const USER_TURN_BACKCHANNEL_DELAY_MS = 2_200;
 const USER_TURN_FINAL_SILENCE_MS = 3_500;
 const USER_TURN_MAX_DURATION_MS = 60_000;
 const USER_TURN_MAX_SETTLE_MS = 500;
+const SOFT_CLOSING_RESPONSE_WAIT_MS = 12_000;
+const MAXIMUM_DURATION_GRACE_MS = 120_000;
 
 type TwilioLifecycleEventType =
   | "twilio.stream.started"
@@ -87,8 +93,11 @@ export class TwilioOpenAiBridge {
   readonly #pendingInputAudio: string[] = [];
   #maximumDurationTimer: NodeJS.Timeout | undefined;
   #closingCueTimer: NodeJS.Timeout | undefined;
+  #softClosingResponseTimer: NodeJS.Timeout | undefined;
+  #maximumDurationGraceUsed = false;
   readonly #transcript: ConversationTranscriptReadyV1["data"]["transcript"] = [];
   readonly #conversationGoals = new ConversationGoalTracker();
+  readonly #conversationEnding = new ConversationEndingController();
   readonly #responseStartLatenciesMs: number[] = [];
   #lastUserSpeechStoppedAtMs: number | undefined;
   #interruptions = 0;
@@ -108,6 +117,8 @@ export class TwilioOpenAiBridge {
   readonly #userTurnTranscriptSegments: string[] = [];
   #pendingResponsePurpose: ResponsePurpose | undefined;
   #activeResponsePurpose: ResponsePurpose = "conversation";
+  #pendingEndingAction: ConversationEndingResponseAction | undefined;
+  #activeEndingAction: ConversationEndingResponseAction = "continue";
   #finished = false;
 
   constructor(dependencies: TwilioOpenAiBridgeDependencies) {
@@ -261,12 +272,18 @@ export class TwilioOpenAiBridge {
     const cueAt = session.startedAt.getTime() + this.#dependencies.closingCueMs;
     const remainingMs = cueAt - Date.now();
     if (remainingMs <= 0) {
-      this.#provider?.activateClosing();
+      this.#makeClosingAvailable();
       return;
     }
     this.#closingCueTimer = setTimeout(() => {
-      if (!this.#finished) this.#provider?.activateClosing();
+      this.#closingCueTimer = undefined;
+      if (!this.#finished) this.#makeClosingAvailable();
     }, remainingMs);
+  }
+
+  #makeClosingAvailable(): void {
+    this.#conversationEnding.makeClosingAvailable();
+    this.#provider?.activateClosing();
   }
 
   #armMaximumDurationDeadline(session: CallSession): boolean {
@@ -287,9 +304,83 @@ export class TwilioOpenAiBridge {
 
   #handleMaximumDuration(session: CallSession): void {
     if (this.#finished) return;
+    this.#maximumDurationTimer = undefined;
+    if (!this.#providerReady) {
+      this.#endAtHardMaximum(session);
+      return;
+    }
+    this.#makeClosingAvailable();
+    if (this.#canRequestTimedSoftClosing()) {
+      this.#requestTimedSoftClosing();
+      return;
+    }
+    if (!this.#maximumDurationGraceUsed) {
+      this.#maximumDurationGraceUsed = true;
+      this.#maximumDurationTimer = setTimeout(
+        () => this.#handleHardMaximumDuration(session),
+        MAXIMUM_DURATION_GRACE_MS,
+      );
+      return;
+    }
+    this.#endAtHardMaximum(session);
+  }
+
+  #handleHardMaximumDuration(session: CallSession): void {
+    if (this.#finished) return;
+    this.#maximumDurationTimer = undefined;
+    if (
+      this.#conversationEnding.snapshot().phase === "soft_closing_offered" &&
+      this.#softClosingResponseTimer !== undefined
+    ) {
+      return;
+    }
+    if (this.#canRequestTimedSoftClosing()) {
+      this.#requestTimedSoftClosing();
+      return;
+    }
+    this.#endAtHardMaximum(session);
+  }
+
+  #endAtHardMaximum(session: CallSession): void {
+    this.#conversationEnding.markAbruptEnding();
     session.stateMachine.transition("request_end");
     this.#dependencies.socket.close(1000, "maximum duration reached");
     this.#finish("completed", "maximum_duration_reached");
+  }
+
+  #canRequestTimedSoftClosing(): boolean {
+    return (
+      this.#providerReady &&
+      this.#lifecycleState === "IDLE" &&
+      !this.#userTurnActive &&
+      !this.#responseInProgress &&
+      this.#pendingResponsePurpose === undefined
+    );
+  }
+
+  #requestTimedSoftClosing(): void {
+    this.#pendingResponsePurpose = "conversation";
+    this.#pendingEndingAction = "soft_closing";
+    this.#setLifecycleState("WAITING_RESPONSE");
+    if (
+      this.#provider?.requestResponse({
+        goalState: this.#conversationGoals.snapshot(),
+        endingAction: "soft_closing",
+      })
+    ) {
+      return;
+    }
+    this.#pendingResponsePurpose = undefined;
+    this.#pendingEndingAction = undefined;
+    this.#setLifecycleState("IDLE");
+    const session = this.#session;
+    if (session !== undefined && !this.#maximumDurationGraceUsed) {
+      this.#maximumDurationGraceUsed = true;
+      this.#maximumDurationTimer = setTimeout(
+        () => this.#handleHardMaximumDuration(session),
+        MAXIMUM_DURATION_GRACE_MS,
+      );
+    }
   }
 
   #handleProviderEvent(event: RealtimeProviderEvent): void {
@@ -327,6 +418,9 @@ export class TwilioOpenAiBridge {
         this.#activeResponsePurpose =
           this.#pendingResponsePurpose ?? "conversation";
         this.#pendingResponsePurpose = undefined;
+        this.#activeEndingAction =
+          this.#pendingEndingAction ?? "continue";
+        this.#pendingEndingAction = undefined;
         if (this.#responseInProgress) this.#logStall("D");
         this.#responseInProgress = true;
         this.#responseHasAudio = false;
@@ -382,10 +476,12 @@ export class TwilioOpenAiBridge {
         }
         return;
       case "input_speech_started": {
+        this.#clearSoftClosingResponseTimer();
         this.#clearUserTurnPauseTimers();
         this.#userTurnFinalizationDue = false;
         const responseWasPending = this.#pendingResponsePurpose !== undefined;
         this.#pendingResponsePurpose = undefined;
+        this.#pendingEndingAction = undefined;
         if (
           this.#dependencies.debugDisableBargeIn &&
           this.#lifecycleState === "ASSISTANT_SPEAKING"
@@ -419,6 +515,7 @@ export class TwilioOpenAiBridge {
         this.#responseTerminal = false;
         this.#playbackCompleted = false;
         this.#activeResponsePurpose = "conversation";
+        this.#activeEndingAction = "continue";
         this.#startUserTurn();
         this.#setLifecycleState("USER_SPEAKING");
         return;
@@ -439,6 +536,10 @@ export class TwilioOpenAiBridge {
         if (this.#activeResponsePurpose !== "backchannel") {
           this.#flushUserTurnTranscript();
           this.#appendTranscript("assistant", event.text);
+          this.#conversationEnding.observeAssistantTranscript(
+            event.text,
+            this.#activeEndingAction,
+          );
         }
         return;
       case "response_finished":
@@ -519,7 +620,50 @@ export class TwilioOpenAiBridge {
       }
       return;
     }
+    const endingSnapshot = this.#conversationEnding.snapshot();
+    if (endingSnapshot.phase === "finalizing") {
+      this.#completeNaturalConversationEnd();
+      return;
+    }
     this.#setLifecycleState("IDLE");
+    if (endingSnapshot.phase === "soft_closing_offered") {
+      this.#armSoftClosingResponseTimer();
+    }
+  }
+
+  #armSoftClosingResponseTimer(): void {
+    this.#clearSoftClosingResponseTimer();
+    this.#softClosingResponseTimer = setTimeout(() => {
+      this.#softClosingResponseTimer = undefined;
+      if (
+        !this.#finished &&
+        this.#conversationEnding.snapshot().phase === "soft_closing_offered"
+      ) {
+        this.#completeNaturalConversationEnd();
+      }
+    }, SOFT_CLOSING_RESPONSE_WAIT_MS);
+  }
+
+  #clearSoftClosingResponseTimer(): void {
+    if (this.#softClosingResponseTimer !== undefined) {
+      clearTimeout(this.#softClosingResponseTimer);
+      this.#softClosingResponseTimer = undefined;
+    }
+  }
+
+  #completeNaturalConversationEnd(): void {
+    if (this.#finished) return;
+    const state = this.#session?.stateMachine.state;
+    if (
+      state === "stream_requested" ||
+      state === "stream_connected" ||
+      state === "realtime_connecting" ||
+      state === "active"
+    ) {
+      this.#session?.stateMachine.transition("request_end");
+    }
+    this.#dependencies.socket.close(1000, "conversation ended");
+    this.#finish("completed", "natural_conversation_end");
   }
 
   #armFirstMediaDeadline(): void {
@@ -613,13 +757,23 @@ export class TwilioOpenAiBridge {
     ) {
       return;
     }
+    const currentUserText = this.#userTurnTranscriptSegments.join("\n");
+    const endingTransition =
+      this.#conversationEnding.observeUserTranscript(currentUserText);
+    if (endingTransition.resumedAfterSoftClosing) {
+      this.#provider?.resumeConversation();
+    }
+    const endingAction = this.#conversationEnding.nextResponseAction();
     this.#pendingResponsePurpose = "conversation";
+    this.#pendingEndingAction = endingAction;
     if (
       !this.#provider?.requestResponse({
         goalState: this.#conversationGoals.snapshot(),
+        endingAction,
       })
     ) {
       this.#pendingResponsePurpose = undefined;
+      this.#pendingEndingAction = undefined;
       this.#logStall("D");
       return;
     }
@@ -636,6 +790,7 @@ export class TwilioOpenAiBridge {
     const normalizedText = text.trim();
     if (normalizedText.length === 0) return;
     if (!this.#userTurnActive) {
+      this.#conversationEnding.observeUserTranscript(normalizedText);
       this.#appendTranscript("user", normalizedText);
       return;
     }
@@ -734,6 +889,13 @@ export class TwilioOpenAiBridge {
     reason: CallCompletedV1["data"]["disconnect_reason"],
   ): void {
     if (this.#finished) return;
+    if (
+      reason === "media_stream_disconnected" ||
+      reason === "realtime_provider_error" ||
+      reason === "gateway_shutdown"
+    ) {
+      this.#conversationEnding.markAbruptEnding();
+    }
     this.#finished = true;
     if (this.#maximumDurationTimer !== undefined) {
       clearTimeout(this.#maximumDurationTimer);
@@ -747,6 +909,7 @@ export class TwilioOpenAiBridge {
       clearTimeout(this.#firstMediaTimer);
       this.#firstMediaTimer = undefined;
     }
+    this.#clearSoftClosingResponseTimer();
     this.#flushUserTurnTranscript();
     this.#clearAllUserTurnTimers();
     this.#userTurnActive = false;
@@ -754,6 +917,7 @@ export class TwilioOpenAiBridge {
     this.#userTurnMaximumReached = false;
     this.#userTurnStartedAtMs = undefined;
     this.#pendingResponsePurpose = undefined;
+    this.#pendingEndingAction = undefined;
     this.#clearStageDeadline();
     this.#unsubscribeProvider?.();
     this.#unsubscribeProvider = undefined;
@@ -765,6 +929,7 @@ export class TwilioOpenAiBridge {
     this.#responseTerminal = false;
     this.#playbackCompleted = false;
     this.#playbackCompletionMark = undefined;
+    this.#activeEndingAction = "continue";
     this.#streamSid = undefined;
     this.#pendingInputAudio.length = 0;
     this.#twilioMediaSequenceNumbers.clear();
@@ -796,9 +961,25 @@ export class TwilioOpenAiBridge {
       responseStartLatenciesMs: this.#responseStartLatenciesMs,
       interruptions: this.#interruptions,
     });
+    const endingSnapshot = this.#conversationEnding.snapshot();
     const uxMetricsEvent = createConversationUxMetricsV1({
       transcriptEvent,
       goalCoverage: this.#conversationGoals.coverage(),
+      conversationEnd: {
+        explicit_goodbye_observed:
+          endingSnapshot.explicitGoodbyeObserved,
+        ended_after_explicit_goodbye:
+          endingSnapshot.explicitGoodbyeObserved &&
+          (reason === "natural_conversation_end" || reason === "remote_hangup"),
+        soft_closing_offered: endingSnapshot.softClosingOffered,
+        continued_after_soft_closing:
+          endingSnapshot.continuedAfterSoftClosing,
+        abrupt_ending: endingSnapshot.abruptEnding,
+        closing_attempts: endingSnapshot.closingAttempts,
+        closing_retry_count: endingSnapshot.closingRetryCount,
+        closing_response_length_chars:
+          endingSnapshot.closingResponseLengthChars,
+      },
     });
     this.#dependencies.sessions.delete(session.id);
     this.#dependencies.onCompleted(event);
@@ -828,6 +1009,23 @@ export class TwilioOpenAiBridge {
       maximumQuestionsInOneTurn:
         uxMetricsEvent.data.questions.maximum_in_one_turn,
       multiQuestionTurns: uxMetricsEvent.data.questions.multi_question_turns,
+      closingResponseLengthChars:
+        uxMetricsEvent.data.conversation_end?.closing_response_length_chars ??
+        null,
+      explicitGoodbyeObserved:
+        uxMetricsEvent.data.conversation_end?.explicit_goodbye_observed ?? false,
+      endedAfterExplicitGoodbye:
+        uxMetricsEvent.data.conversation_end?.ended_after_explicit_goodbye ??
+        false,
+      softClosingOffered:
+        uxMetricsEvent.data.conversation_end?.soft_closing_offered ?? false,
+      continuedAfterSoftClosing:
+        uxMetricsEvent.data.conversation_end?.continued_after_soft_closing ??
+        false,
+      abruptEnding:
+        uxMetricsEvent.data.conversation_end?.abrupt_ending ?? false,
+      closingRetryCount:
+        uxMetricsEvent.data.conversation_end?.closing_retry_count ?? 0,
       goalCoverage: uxMetricsEvent.data.goal_coverage,
       responseStartLatencyMs:
         transcriptEvent.data.metrics.response_start_latency.average_ms,

@@ -20,6 +20,7 @@ export const callCompletedV1Schema = z
           "remote_hangup",
           "media_stream_disconnected",
           "realtime_provider_error",
+          "natural_conversation_end",
           "maximum_duration_reached",
           "gateway_shutdown",
           "unknown",

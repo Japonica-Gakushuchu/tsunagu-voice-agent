@@ -37,6 +37,9 @@ describe("Tsunagu Prompt v1", () => {
     expect(prompt).toContain("最大80文字以内");
     expect(prompt).toContain("全項目を埋めようとしない");
     expect(prompt).toContain("関連するMemoryを最大1つ");
+    expect(prompt).toContain("明るく落ち着いた、親しみのある声色");
+    expect(prompt).toContain("営業電話や医療スタッフ");
+    expect(prompt).toContain("対等な大人として話す");
   });
 
   it("renders only observed goals so missing goals do not become a question list", () => {
@@ -78,6 +81,27 @@ describe("Tsunagu Prompt v1", () => {
     expect(prompt).toContain("Trigger: 現在の話題とMemoryが明確に関連するときだけ使う");
     expect(prompt).toContain("Goalを埋める目的では使わない");
     expect(prompt).not.toContain("答えを必ず深掘りする");
+  });
+
+  it("keeps closing optional while the user is engaged", () => {
+    const prompt = buildTsunaguPrompt({
+      preset: getConversationPreset("A_STANDARD"),
+      memory: DEFAULT_MOCK_MEMORY,
+      closingRequested: true,
+    });
+    const continuingInstructions = buildConversationResponseInstructions(
+      createConversationGoalState(),
+      "continue",
+    );
+    const finalInstructions = buildConversationResponseInstructions(
+      createConversationGoalState(),
+      "final_closing",
+    );
+
+    expect(prompt).toContain("時間だけでは終了しない");
+    expect(prompt).toContain("Userがまだ話したそうならSTATE 3へ戻って");
+    expect(continuingInstructions).toContain("時間だけを理由に終了へ移らない");
+    expect(finalInstructions).toContain("40文字以内・質問なし");
   });
 
   it("keeps the three preset controls distinct", () => {

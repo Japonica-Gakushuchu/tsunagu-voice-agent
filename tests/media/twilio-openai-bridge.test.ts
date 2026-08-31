@@ -32,6 +32,7 @@ class FakeProvider implements RealtimeProviderSession {
   });
   readonly requestBackchannel = vi.fn(() => true);
   readonly activateClosing = vi.fn();
+  readonly resumeConversation = vi.fn();
   readonly appendInputAudio = vi.fn(() => true);
   readonly cancelResponse = vi.fn();
   readonly close = vi.fn();
@@ -213,6 +214,7 @@ describe("TwilioOpenAiBridge", () => {
     await vi.advanceTimersByTimeAsync(1_300);
     expect(provider.requestResponse).toHaveBeenCalledOnce();
     expect(provider.requestResponse).toHaveBeenCalledWith({
+      endingAction: "continue",
       goalState: {
         meal: "unknown",
         sleep: "unknown",
@@ -696,6 +698,225 @@ describe("TwilioOpenAiBridge", () => {
     expect(provider.activateClosing).toHaveBeenCalledOnce();
 
     bridge.handleSocketClosed();
+  });
+
+  it("A: completes naturally after an explicit goodbye and a short final response", async () => {
+    vi.useFakeTimers();
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const uxMetrics: ConversationUxMetricsV1[] = [];
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket,
+      sessions,
+      providerFactory: () => provider,
+      logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 330_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+      onUxMetrics: (event) => uxMetrics.push(event),
+    });
+
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "start",
+        streamSid: "MZtest",
+        start: { customParameters: { callSessionId: session.id } },
+      }),
+    );
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    provider.emit({
+      type: "user_transcript",
+      text: "今日はもう大丈夫。またね",
+    });
+    await vi.advanceTimersByTimeAsync(2_200);
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    await vi.advanceTimersByTimeAsync(1_300);
+
+    expect(provider.requestResponse).toHaveBeenLastCalledWith(
+      expect.objectContaining({ endingAction: "final_closing" }),
+    );
+    provider.emit({ type: "response_started" });
+    provider.emit({
+      type: "assistant_transcript",
+      text: "話せてよかったです。またお話しましょうね。",
+    });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+
+    expect(socket.close).toHaveBeenCalledWith(1000, "conversation ended");
+    expect(uxMetrics[0]?.data.conversation_end).toMatchObject({
+      explicit_goodbye_observed: true,
+      ended_after_explicit_goodbye: true,
+      abrupt_ending: false,
+      closing_retry_count: 0,
+    });
+  });
+
+  it("B: resumes normal conversation when the user continues after soft closing", async () => {
+    vi.useFakeTimers();
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket,
+      sessions,
+      providerFactory: () => provider,
+      logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 1_000,
+      maxCallDurationMs: 330_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "start",
+        streamSid: "MZtest",
+        start: { customParameters: { callSessionId: session.id } },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    provider.emit({ type: "user_transcript", text: "今日は楽しかったよ" });
+    await vi.advanceTimersByTimeAsync(2_200);
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    await vi.advanceTimersByTimeAsync(1_300);
+    expect(provider.requestResponse).toHaveBeenLastCalledWith(
+      expect.objectContaining({ endingAction: "soft_closing_or_continue" }),
+    );
+    provider.emit({ type: "response_started" });
+    provider.emit({
+      type: "assistant_transcript",
+      text: "今日のお話、聞けてよかったです。またお話しましょうね。",
+    });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "input_speech_stopped" });
+    provider.emit({
+      type: "user_transcript",
+      text: "そういえばもう一個話したいことがあって",
+    });
+    await vi.advanceTimersByTimeAsync(2_200);
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    await vi.advanceTimersByTimeAsync(1_300);
+
+    expect(provider.resumeConversation).toHaveBeenCalledOnce();
+    expect(provider.requestResponse).toHaveBeenLastCalledWith(
+      expect.objectContaining({ endingAction: "continue" }),
+    );
+    expect(socket.close).not.toHaveBeenCalled();
+    bridge.handleSocketClosed();
+  });
+
+  it("C: does not cut the call at the nominal duration while the user is speaking", async () => {
+    vi.useFakeTimers();
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket,
+      sessions,
+      providerFactory: () => provider,
+      logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 30_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "start",
+        streamSid: "MZtest",
+        start: { customParameters: { callSessionId: session.id } },
+      }),
+    );
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    await vi.advanceTimersByTimeAsync(29_000);
+    provider.emit({ type: "input_speech_started" });
+    await vi.advanceTimersByTimeAsync(61_000);
+
+    expect(socket.close).not.toHaveBeenCalled();
+    bridge.handleSocketClosed();
+  });
+
+  it("E: ends after one unanswered soft closing without retrying", async () => {
+    vi.useFakeTimers();
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const uxMetrics: ConversationUxMetricsV1[] = [];
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket,
+      sessions,
+      providerFactory: () => provider,
+      logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 30_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+      onUxMetrics: (event) => uxMetrics.push(event),
+    });
+
+    await bridge.handleMessage(
+      JSON.stringify({
+        event: "start",
+        streamSid: "MZtest",
+        start: { customParameters: { callSessionId: session.id } },
+      }),
+    );
+    provider.emit({ type: "response_started" });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(provider.requestResponse).toHaveBeenLastCalledWith(
+      expect.objectContaining({ endingAction: "soft_closing" }),
+    );
+    provider.emit({ type: "response_started" });
+    provider.emit({
+      type: "assistant_transcript",
+      text: "今日はお話できてよかったです。またお話しましょうね。",
+    });
+    provider.emit({ type: "output_audio_done" });
+    provider.emit({ type: "response_finished", status: "completed" });
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(socket.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(socket.close).toHaveBeenCalledWith(1000, "conversation ended");
+    expect(uxMetrics[0]?.data.conversation_end).toMatchObject({
+      soft_closing_offered: true,
+      continued_after_soft_closing: false,
+      abrupt_ending: false,
+      closing_attempts: 1,
+      closing_retry_count: 0,
+    });
   });
 
   it("completes five ordered turns three consecutive times without duplicate responses", async () => {

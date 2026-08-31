@@ -95,7 +95,7 @@ created -> webhook_validated -> stream_requested -> stream_connected
         -> realtime_connecting -> active -> completed
 ```
 
-不正遷移は例外として拒否し、Provider / WebSocket切断は`failed`または`incomplete`の`call.completed.v1`へ収束します。最大通話時間はVoice webhookでsessionを作った時刻から計算する絶対deadlineで、Realtime接続待ちも含みます。deadlineではlistenerとbufferを解放してProviderとWebSocketを閉じ、registry削除と完了通知を一度だけ行います。Twilioは`<Connect>`後の固定終了案内へ進み、再接続・再発信は行いません。
+不正遷移は例外として拒否し、Provider / WebSocket切断は`failed`または`incomplete`の`call.completed.v1`へ収束します。Realtime接続待ちはVoice webhookでsessionを作った時刻からの絶対deadlineで終了します。会話開始後は同じ時刻をsoft limitとして扱い、Userが発話中なら最大120秒のgraceを設けます。soft closing、Userの継続、明示的goodbyeを小さな終了状態で追跡し、hard limitまたは障害時にlistenerとbufferを解放して完了通知を一度だけ行います。Twilioは`<Connect>`後の短い固定終了案内へ進み、再接続・再発信は行いません。
 
 ### 4.3 Conversation Orchestrator
 
@@ -107,7 +107,7 @@ created -> webhook_validated -> stream_requested -> stream_connected
 
 人格は医療者ではなく、親しみやすく聞き上手な「つなぐAI」に固定します。速度や語彙は調整できますが、実在人物の声の複製や家族へのなりすましは行いません。
 
-Tsunagu Prompt v1はRole、Tone、User Context、Goals、Flow、Memory、Rules、Unclear Audio、Safety、Closingの短いSectionで構成します。`A_STANDARD`、`B_SLOW_PATIENT`、`C_EMPATHETIC`は人格を変えず、Semantic VAD eagerness、音声速度、返答token上限、深掘り・待ち方のRuleだけを変えます。Mock MemoryはRealtime session開始時のinstructionsへ注入しますが、関連時だけ使うよう明示します。通話開始後に`response.create`でGreetingを開始し、開始から4分でinstructionsをClosing stateへ更新します。最大通話時間は330秒です。
+Tsunagu Prompt v1はRole、Tone、User Context、Goals、Flow、Memory、Rules、Unclear Audio、Safety、Closingの短いSectionで構成します。`A_STANDARD`、`B_SLOW_PATIENT`、`C_EMPATHETIC`は人格を変えず、Semantic VAD eagerness、音声速度、返答token上限、深掘り・待ち方のRuleだけを変えます。Mock MemoryはRealtime session開始時のinstructionsへ注入しますが、関連時だけ使うよう明示します。通話開始後に`response.create`でGreetingを開始し、開始から4分で終了提案を許可しますが、Userがまだ話している場合は会話を続けます。通常上限は330秒、active conversationのhard limitはそこから最大120秒後です。
 
 ### 4.4 Post-call Analysis
 

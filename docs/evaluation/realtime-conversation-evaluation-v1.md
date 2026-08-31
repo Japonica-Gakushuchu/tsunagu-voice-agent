@@ -78,6 +78,16 @@ Goal coverageは取得ノルマではありません。会話から明示的に�
 
 Coverageの増加だけを改善とは判定しません。発話長、質問数、話題転換、Memoryの自然さ、主観Naturalnessを合わせて評価します。
 
+### 2026-08-31 After評価中のUX失敗記録
+
+- 直前のAI発話をもう一度説明してほしいというUser要求を、AIがUserへの聞き返しとして誤解し、再説明できなかった。
+- 主観評価では明確なConversation UX失敗として扱う。短い発話やGoal coverageの数値が良好でも、この失敗を相殺しない。
+- 5シナリオ完了まではPrompt、Goal、VAD、Turn-taking、Voice、Memory、Presetを変更せず、改善実装も行わない。
+
+### Natural conversation end metrics
+
+`conversation.ux.metrics.v1`の`conversation_end`で、明示的goodbye後の終了、soft closing提示後の会話継続、abrupt ending、closing発話文字数、closing retry回数を確認します。AI平均発話長と質問数は既存metricsを使います。
+
 ## Local policy scenarios
 
 ネットワークを使わないpolicy contractテストは `tests/conversation/conversation-policy-scenarios.test.ts` にあります。これはRealtime modelの返答品質を再現するテストではなく、Goal状態、Promptの判断条件、代表応答に対する文字数・質問数metricsを検証します。

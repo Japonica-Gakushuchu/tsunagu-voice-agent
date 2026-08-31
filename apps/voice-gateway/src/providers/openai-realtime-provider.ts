@@ -289,7 +289,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
       response: {
         output_modalities: ["audio"],
         instructions:
-          "Greetingとして「こんにちは、つなぐです。今日はどんな一日でしたか？」とだけ話す。説明や自己紹介を追加しない。",
+          "明るく落ち着いた親しみのある声色で、Greetingとして「こんにちは、つなぐです。今日はどんな一日でしたか？」とだけ話す。過剰に丁寧な説明や自己紹介を追加しない。",
       },
     })) return;
     this.#greetingRequested = true;
@@ -300,7 +300,10 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
       type: "response.create",
       response: {
         output_modalities: ["audio"],
-        instructions: buildConversationResponseInstructions(context.goalState),
+        instructions: buildConversationResponseInstructions(
+          context.goalState,
+          context.endingAction,
+        ),
       },
     });
   }
@@ -337,6 +340,19 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
           preset: this.#config.preset,
           memory: this.#config.memory,
           closingRequested: true,
+        }),
+      },
+    });
+  }
+
+  resumeConversation(): void {
+    this.#send({
+      type: "session.update",
+      session: {
+        type: "realtime",
+        instructions: buildTsunaguPrompt({
+          preset: this.#config.preset,
+          memory: this.#config.memory,
         }),
       },
     });

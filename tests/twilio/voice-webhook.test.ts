@@ -87,7 +87,7 @@ describe("Twilio voice webhook", () => {
     expect(response.body).toContain(
       '<Stream url="wss://voice.example.test/v1/twilio/media-stream">',
     );
-    expect(response.body).toContain("接続を終了します");
+    expect(response.body).toContain("それでは、また");
     expect(sessions.size).toBe(1);
   });
 

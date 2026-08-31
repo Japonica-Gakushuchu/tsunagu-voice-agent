@@ -26,6 +26,19 @@ const questionMetricsSchema = z
   })
   .strict();
 
+const conversationEndMetricsSchema = z
+  .object({
+    explicit_goodbye_observed: z.boolean(),
+    ended_after_explicit_goodbye: z.boolean(),
+    soft_closing_offered: z.boolean(),
+    continued_after_soft_closing: z.boolean(),
+    abrupt_ending: z.boolean(),
+    closing_attempts: z.number().int().nonnegative(),
+    closing_retry_count: z.number().int().nonnegative(),
+    closing_response_length_chars: z.number().int().nonnegative().nullable(),
+  })
+  .strict();
+
 export const conversationUxMetricsV1Schema = z
   .object({
     event_id: z.string().uuid(),
@@ -41,6 +54,7 @@ export const conversationUxMetricsV1Schema = z
         assistant_response_length: responseLengthMetricsSchema,
         questions: questionMetricsSchema,
         goal_coverage: conversationGoalCoverageSchema,
+        conversation_end: conversationEndMetricsSchema.optional(),
       })
       .strict(),
   })
@@ -53,6 +67,7 @@ export type ConversationUxMetricsV1 = z.infer<
 export interface CreateConversationUxMetricsV1Input {
   transcriptEvent: ConversationTranscriptReadyV1;
   goalCoverage: ConversationGoalCoverage;
+  conversationEnd?: z.input<typeof conversationEndMetricsSchema>;
 }
 
 function countQuestions(text: string): number {
@@ -118,6 +133,16 @@ export function createConversationUxMetricsV1(
         ).length,
       },
       goal_coverage: input.goalCoverage,
+      conversation_end: input.conversationEnd ?? {
+        explicit_goodbye_observed: false,
+        ended_after_explicit_goodbye: false,
+        soft_closing_offered: false,
+        continued_after_soft_closing: false,
+        abrupt_ending: false,
+        closing_attempts: 0,
+        closing_retry_count: 0,
+        closing_response_length_chars: null,
+      },
     },
   });
 }

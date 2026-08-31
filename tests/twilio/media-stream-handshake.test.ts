@@ -18,6 +18,7 @@ class FakeProvider implements RealtimeProviderSession {
   readonly requestResponse = vi.fn(() => true);
   readonly requestBackchannel = vi.fn(() => true);
   readonly activateClosing = vi.fn();
+  readonly resumeConversation = vi.fn();
   readonly appendInputAudio = vi.fn();
   readonly cancelResponse = vi.fn();
   readonly close = vi.fn();

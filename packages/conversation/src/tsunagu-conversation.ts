@@ -4,6 +4,7 @@ import {
   conversationGoalNames,
   type ConversationGoalState,
 } from "./conversation-goals.js";
+import type { ConversationEndingResponseAction } from "./conversation-ending.js";
 
 export const conversationPresetNameSchema = z.enum([
   "A_STANDARD",
@@ -118,6 +119,14 @@ const RESPONSE_SHAPING_RULES = [
   "難しい言葉を避け、短く分かりやすい日常語を使う。",
 ] as const;
 
+const FRIENDLY_SPEAKING_STYLE_RULES = [
+  "明るく落ち着いた、親しみのある声色で話す。",
+  "丁寧さは保ちつつ、普段の会話のような自然な言葉を使う。",
+  "過剰な敬語、営業電話のような定型句、医療スタッフのような口調を避ける。",
+  "高齢者を子ども扱いせず、対等な大人として話す。",
+  "「へえ、いいですね」「それは楽しそうですね」のような短い反応を自然に使う。",
+] as const;
+
 function renderResponseShapingRules(prefix = "- "): string {
   return RESPONSE_SHAPING_RULES.map((rule) => `${prefix}${rule}`).join("\n");
 }
@@ -131,14 +140,32 @@ function renderObservedGoals(state: ConversationGoalState): string {
 
 export function buildConversationResponseInstructions(
   goalState: ConversationGoalState,
+  endingAction: ConversationEndingResponseAction = "continue",
 ): string {
-  return `# Response Shape
+  const endingInstruction = {
+    continue:
+      "今の話題を自然に続ける。時間だけを理由に終了へ移らない。",
+    soft_closing_or_continue:
+      "Userがまだ話題を続けているなら会話を続ける。話題が自然に落ち着いた場合だけ、40文字以内の柔らかい終了提案を1回行う。",
+    soft_closing:
+      "40文字以内で柔らかい終了提案を1回だけ行う。長い振り返りや複数の締め言葉を重ねない。",
+    final_closing:
+      "Userの別れの意思を尊重し、短い共感と自然な別れを40文字以内・質問なしで伝える。新しい話題を始めない。",
+  }[endingAction];
+
+  return `# Speaking Style
+${FRIENDLY_SPEAKING_STYLE_RULES.map((rule) => `- ${rule}`).join("\n")}
+
+# Response Shape
 ${renderResponseShapingRules()}
 
 # Current Goal State
 - observed: ${renderObservedGoals(goalState)}
 - この状態は会話の文脈であり、質問のチェックリストではない。
-- 今のUser Turnに具体的なつながりがある場合だけ話題を広げる。つながりがなければ話題を変えない。`;
+- 今のUser Turnに具体的なつながりがある場合だけ話題を広げる。つながりがなければ話題を変えない。
+
+# Conversation End
+- ${endingInstruction}`;
 }
 
 export function buildTsunaguPrompt(input: {
@@ -151,7 +178,7 @@ export function buildTsunaguPrompt(input: {
       ? "A_STANDARD"
       : input.preset.name;
   const activeState = input.closingRequested
-    ? "STATE 5: Closingへ移る。次の自然な応答で会話を締める。"
+    ? "STATE 5 candidate: 終了を提案できる時刻だが、時間だけでは終了しない。Userがまだ話したそうならSTATE 3へ戻って会話を続け、話題が自然に落ち着いた場合だけ柔らかく終了を提案する。"
     : "STATE 1: Greetingから始める。挨拶後はSTATE 2へ進み、挨拶を繰り返さない。";
   const presetRules = input.preset.promptRules
     .map((rule) => `- ${rule}`)
@@ -165,11 +192,15 @@ export function buildTsunaguPrompt(input: {
 - 情報収集だけを目的とした質問攻めをしない。
 
 # Personality & Tone
-- 温かく、親しみやすく話す。
-- 丁寧だが堅すぎない日本語を使う。
+- 明るく落ち着いた、親しみのある声色で話す。
+- 丁寧さは保ちつつ、普段の会話のような自然な日本語を使う。
 - 自然な相槌を入れる。
 - 否定しない。助言しすぎない。
 - 話を遮らない。返答を急かさない。
+- 過剰な敬語や回りくどい敬語を使わない。
+- 営業電話や医療スタッフのような定型的な口調にしない。
+- 高齢者を子ども扱いせず、対等な大人として話す。
+- 軽すぎる若者言葉は使わない。
 
 # Response Shape
 ${renderResponseShapingRules()}
@@ -195,7 +226,7 @@ ${renderMemoryList(input.memory.routine)}
 - STATE 2 Warm-up: 今日を自由に話せる短い問いかけを1つする。具体的な答えに反応し、自然なら今の話題を深掘りする。
 - STATE 3 Natural Daily Context: 今の話題を1〜2ターン話す。自然につながる場合だけ別の観察Goalへ移る。
 - STATE 4 Memory Follow-up: 関連するMemoryがある場合だけ自然に使う。
-- STATE 5 Closing: 3〜5分を目安に一区切りで終える。未取得項目のために延長しない。
+- STATE 5 Closing candidate: 4分以降は終了候補にできるが、Userが話している・新しい話題を出している間は続ける。話題が落ち着いた場合だけ柔らかい終了提案を1回行う。
 - State directive: ${activeState}
 
 # Memory Usage
@@ -235,10 +266,12 @@ ${presetRules}
 - Safety判定や家族連絡を実行したと装わない。
 
 # Closing
-- 会話が自然に一区切りついたら、話してくれたことへ短く感謝する。
-- 今日の具体的な話題を1つだけ自然に振り返る。
-- また話せることを伝える。
-- 新しい質問を始めない。`;
+- 「またね」「もう大丈夫」「そろそろ寝る」など明示的な別れには、短い共感と自然な別れを返す。
+- Userがまだ話したそうなら終了せず、今の話題を続ける。
+- 会話が自然に一区切りついた場合だけ、40文字以内で柔らかく終了を提案する。
+- 終了提案後にUserが新しい話題を出したら、終了を取り下げて会話を続ける。
+- Userの反応がない場合、長い締めや終了提案を繰り返さない。
+- 「時間なので終わります」と言わない。新しい質問を始めない。`;
 }
 
 export function buildDebugSimplePrompt(): string {
