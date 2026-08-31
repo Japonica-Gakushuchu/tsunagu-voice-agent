@@ -95,9 +95,17 @@ TSUNAGU_CONVERSATION_PRESET=A_STANDARD
 TSUNAGU_MOCK_MEMORY_JSON={"display_name":"みつこさん","recent_topics":["庭でトマトを育てている"],"hobbies":["家庭菜園"],"routine":["午前中に買い物へ行くことが多い"]}
 TSUNAGU_WRITE_EVALUATION_ARTIFACTS=true
 TSUNAGU_EVALUATION_ARTIFACT_DIR=artifacts/realtime-evaluations
+DEBUG_SIMPLE_PROMPT=false
 ```
 
+`DEBUG_SIMPLE_PROMPT=false`で通常のTsunagu PromptとMock Memoryを有効にします。`true`はtransport/lifecycle切り分け専用で、Conversation UX評価には使いません。
+
 2回目は`B_SLOW_PATIENT`、3回目は`C_EMPATHETIC`へ変更します。MemoryとScenarioの文言は変えません。
+
+同意済み通話の終了後、Restricted directoryへ次の2 artifactを保存します。
+
+- `conversation.transcript.ready.v1`: Transcriptと既存通話metrics
+- `conversation.ux.metrics.v1`: Transcript本文を含まない、発話長・質問数・Goal coverage metrics
 
 ### 2. GatewayとTunnelを起動
 

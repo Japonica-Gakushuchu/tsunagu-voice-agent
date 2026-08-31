@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_MOCK_MEMORY,
+  buildConversationResponseInstructions,
   buildTsunaguPrompt,
   getConversationPreset,
 } from "../../packages/conversation/src/tsunagu-conversation.js";
+import { createConversationGoalState } from "../../packages/conversation/src/conversation-goals.js";
 
 describe("Tsunagu Prompt v1", () => {
   it("contains the required labeled sections and mock memory", () => {
@@ -16,6 +18,7 @@ describe("Tsunagu Prompt v1", () => {
     for (const section of [
       "# Role & Objective",
       "# Personality & Tone",
+      "# Response Shape",
       "# User Context",
       "# Conversation Goals",
       "# Conversation Flow",
@@ -30,6 +33,23 @@ describe("Tsunagu Prompt v1", () => {
     expect(prompt).toContain("みつこさん");
     expect(prompt).toContain("庭でトマトを育てている");
     expect(prompt).toContain("関連するときだけ使う");
+    expect(prompt).toContain("40〜60日本語文字");
+    expect(prompt).toContain("最大80文字以内");
+    expect(prompt).toContain("全項目を埋めようとしない");
+    expect(prompt).toContain("覚えてくれている感覚");
+  });
+
+  it("renders current goal state without turning missing goals into a quota", () => {
+    const state = createConversationGoalState();
+    state.outing = "observed";
+    state.recent_events = "observed";
+
+    const instructions = buildConversationResponseInstructions(state);
+
+    expect(instructions).toContain("outing=observed");
+    expect(instructions).toContain("meal=unknown");
+    expect(instructions).toContain("unknownだけを理由に質問しない");
+    expect(instructions).toContain("質問は必要な場合だけ1つ");
   });
 
   it("encodes the five scenario guardrails without a checklist flow", () => {

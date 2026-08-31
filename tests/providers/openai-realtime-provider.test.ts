@@ -8,6 +8,7 @@ import {
   getConversationPreset,
   type ConversationPresetName,
 } from "../../packages/conversation/src/tsunagu-conversation.js";
+import { createConversationGoalState } from "../../packages/conversation/src/conversation-goals.js";
 
 class FakeRealtimeSocket {
   readyState: number = WebSocket.CONNECTING;
@@ -162,14 +163,22 @@ describe("OpenAiRealtimeProvider", () => {
       type: "response.done",
       response: { status: "completed" },
     });
-    expect(provider.requestResponse()).toBe(true);
+    const goalState = createConversationGoalState();
+    goalState.outing = "observed";
+    expect(provider.requestResponse({ goalState })).toBe(true);
     expect(JSON.parse(socket.sent[2] ?? "{}")).toMatchObject({
       type: "response.create",
       response: {
         output_modalities: ["audio"],
-        instructions: expect.stringContaining("通常2文"),
+        instructions: expect.stringContaining("1〜2文、40〜60日本語文字"),
       },
     });
+    expect(JSON.parse(socket.sent[2] ?? "{}").response.instructions).toContain(
+      "outing=observed",
+    );
+    expect(JSON.parse(socket.sent[2] ?? "{}").response.instructions).toContain(
+      "unknownだけを理由に質問しない",
+    );
     socket.emitMessage({
       type: "response.done",
       response: { status: "completed" },

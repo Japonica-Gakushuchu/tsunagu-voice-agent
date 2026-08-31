@@ -16,6 +16,8 @@ Voice GatewayはTwilio/OpenAI Realtime通話、Transcript収集、会話評価me
 - `data.transcript[]`: `sequence`, `speaker`, `text`, `observed_at`
 - `data.metrics`: user/assistant turns、平均AI返答長、response開始latency、interruptions
 
+Conversation UX評価用の`conversation.ux.metrics.v1`は別のRestricted sidecarです。Transcript本文を含まず、AI発話長、質問数、明示的に話されたLife Contextカテゴリのcoverageだけを持ちます。岡野さん側のTranscript解析input contractは変更しません。
+
 解析根拠はTranscript本文のコピーだけでなく、必ず`sequence`で参照できるようにします。
 
 ## Requested PoC output

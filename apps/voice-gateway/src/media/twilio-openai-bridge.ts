@@ -2,6 +2,9 @@ import type { CallCompletedV1 } from "../../../../packages/contracts/src/call-co
 import { createCallCompletedV1 } from "../../../../packages/contracts/src/call-completed-v1.js";
 import type { ConversationTranscriptReadyV1 } from "../../../../packages/contracts/src/conversation-transcript-ready-v1.js";
 import { createConversationTranscriptReadyV1 } from "../../../../packages/contracts/src/conversation-transcript-ready-v1.js";
+import type { ConversationUxMetricsV1 } from "../../../../packages/contracts/src/conversation-ux-metrics-v1.js";
+import { createConversationUxMetricsV1 } from "../../../../packages/contracts/src/conversation-ux-metrics-v1.js";
+import { ConversationGoalTracker } from "../../../../packages/conversation/src/conversation-goals.js";
 import type { ConversationPresetName } from "../../../../packages/conversation/src/tsunagu-conversation.js";
 import type { CallSession } from "../call/session-registry.js";
 import type { CallSessionRegistry } from "../call/session-registry.js";
@@ -37,6 +40,7 @@ export interface TwilioOpenAiBridgeDependencies {
   maxCallDurationMs: number;
   onCompleted(event: CallCompletedV1): void;
   onTranscriptReady(event: ConversationTranscriptReadyV1): void;
+  onUxMetrics?(event: ConversationUxMetricsV1): void;
 }
 
 type ConversationLifecycleState =
@@ -84,6 +88,7 @@ export class TwilioOpenAiBridge {
   #maximumDurationTimer: NodeJS.Timeout | undefined;
   #closingCueTimer: NodeJS.Timeout | undefined;
   readonly #transcript: ConversationTranscriptReadyV1["data"]["transcript"] = [];
+  readonly #conversationGoals = new ConversationGoalTracker();
   readonly #responseStartLatenciesMs: number[] = [];
   #lastUserSpeechStoppedAtMs: number | undefined;
   #interruptions = 0;
@@ -427,6 +432,7 @@ export class TwilioOpenAiBridge {
         this.#scheduleUserTurnPauseActions();
         return;
       case "user_transcript":
+        this.#conversationGoals.observeUserTranscript(event.text);
         this.#appendUserTurnTranscriptSegment(event.text);
         return;
       case "assistant_transcript":
@@ -608,7 +614,11 @@ export class TwilioOpenAiBridge {
       return;
     }
     this.#pendingResponsePurpose = "conversation";
-    if (!this.#provider?.requestResponse()) {
+    if (
+      !this.#provider?.requestResponse({
+        goalState: this.#conversationGoals.snapshot(),
+      })
+    ) {
       this.#pendingResponsePurpose = undefined;
       this.#logStall("D");
       return;
@@ -786,9 +796,14 @@ export class TwilioOpenAiBridge {
       responseStartLatenciesMs: this.#responseStartLatenciesMs,
       interruptions: this.#interruptions,
     });
+    const uxMetricsEvent = createConversationUxMetricsV1({
+      transcriptEvent,
+      goalCoverage: this.#conversationGoals.coverage(),
+    });
     this.#dependencies.sessions.delete(session.id);
     this.#dependencies.onCompleted(event);
     this.#dependencies.onTranscriptReady(transcriptEvent);
+    this.#dependencies.onUxMetrics?.(uxMetricsEvent);
     this.#dependencies.logger.info("call_completed", {
       callSessionId: session.id,
       state: session.stateMachine.state,
@@ -804,6 +819,16 @@ export class TwilioOpenAiBridge {
       assistantTurns: transcriptEvent.data.metrics.assistant_turns,
       averageAssistantResponseLengthChars:
         transcriptEvent.data.metrics.average_assistant_response_length_chars,
+      maximumAssistantResponseLengthChars:
+        uxMetricsEvent.data.assistant_response_length.maximum_chars,
+      responsesOver80Chars:
+        uxMetricsEvent.data.assistant_response_length.over_80_chars_turns,
+      averageQuestionsPerAssistantTurn:
+        uxMetricsEvent.data.questions.average_per_assistant_turn,
+      maximumQuestionsInOneTurn:
+        uxMetricsEvent.data.questions.maximum_in_one_turn,
+      multiQuestionTurns: uxMetricsEvent.data.questions.multi_question_turns,
+      goalCoverage: uxMetricsEvent.data.goal_coverage,
       responseStartLatencyMs:
         transcriptEvent.data.metrics.response_start_latency.average_ms,
       interruptions: transcriptEvent.data.metrics.interruptions,

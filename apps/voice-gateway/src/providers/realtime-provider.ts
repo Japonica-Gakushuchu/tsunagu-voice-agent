@@ -1,4 +1,5 @@
 import type { ConversationPresetName } from "../../../../packages/conversation/src/tsunagu-conversation.js";
+import type { ConversationGoalState } from "../../../../packages/conversation/src/conversation-goals.js";
 
 export type RealtimeLifecycleEventType =
   | "session.updated"
@@ -101,10 +102,14 @@ export type RealtimeProviderErrorParam =
 
 export type RealtimeProviderEventListener = (event: RealtimeProviderEvent) => void;
 
+export interface ConversationResponseContext {
+  goalState: ConversationGoalState;
+}
+
 export interface RealtimeProviderSession {
   connect(): Promise<void>;
   startConversation(): void;
-  requestResponse(): boolean;
+  requestResponse(context: ConversationResponseContext): boolean;
   requestBackchannel(): boolean;
   activateClosing(): void;
   appendInputAudio(base64Audio: string): boolean;

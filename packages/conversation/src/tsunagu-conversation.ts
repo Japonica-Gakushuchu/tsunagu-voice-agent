@@ -1,5 +1,10 @@
 import { z } from "zod";
 
+import {
+  conversationGoalNames,
+  type ConversationGoalState,
+} from "./conversation-goals.js";
+
 export const conversationPresetNameSchema = z.enum([
   "A_STANDARD",
   "DEBUG_A_LOW_EAGERNESS",
@@ -104,6 +109,38 @@ function renderMemoryList(values: readonly string[]): string {
   return values.length === 0 ? "- なし" : values.map((value) => `- ${value}`).join("\n");
 }
 
+const RESPONSE_SHAPING_RULES = [
+  "直前のUser Turn全体に対して1回だけ返答する。",
+  "1回の返答は1〜2文、40〜60日本語文字を目安にし、最大80文字以内にする。",
+  "相手が話した具体的な内容へ先に短く反応する。",
+  "質問は必要な場合だけ1つ。質問しない返答も使う。",
+  "長い説明、長い復唱、同じ内容の言い換えをしない。",
+  "難しい言葉を避け、短く分かりやすい日常語を使う。",
+] as const;
+
+function renderResponseShapingRules(prefix = "- "): string {
+  return RESPONSE_SHAPING_RULES.map((rule) => `${prefix}${rule}`).join("\n");
+}
+
+function renderGoalState(state: ConversationGoalState): string {
+  return conversationGoalNames
+    .map((goal) => `${goal}=${state[goal]}`)
+    .join(", ");
+}
+
+export function buildConversationResponseInstructions(
+  goalState: ConversationGoalState,
+): string {
+  return `# Response Shape
+${renderResponseShapingRules()}
+
+# Current Goal State
+- ${renderGoalState(goalState)}
+- Goal coverageは質問ノルマではない。unknownだけを理由に質問しない。
+- 現在の話題から自然につながる場合だけ、unknownの項目を1つ扱ってよい。
+- 自然につながらない場合は、今の話題への反応を優先する。`;
+}
+
 export function buildTsunaguPrompt(input: {
   preset: ConversationPreset;
   memory: MockMemory;
@@ -130,14 +167,13 @@ export function buildTsunaguPrompt(input: {
 # Personality & Tone
 - 温かく、親しみやすく話す。
 - 丁寧だが堅すぎない日本語を使う。
-- 一文を短くする。
-- 1回の返答は通常2文。必要な場合だけ短い3文まで。
-- 一言の共感だけで終わらず、相手が話した具体的な内容へ短く反応する。
-- 一度に質問は1つだけ。
 - 自然な相槌を入れる。
 - 質問の前に、必ず相手の話へ反応する。
 - 否定しない。助言しすぎない。
 - 話を遮らない。返答を急かさない。
+
+# Response Shape
+${renderResponseShapingRules()}
 
 # User Context
 - 呼び方: ${input.memory.display_name}
@@ -149,10 +185,11 @@ ${renderMemoryList(input.memory.hobbies)}
 ${renderMemoryList(input.memory.routine)}
 
 # Conversation Goals
-- 次の項目は内部の観察Goal。チェックリストとして読み上げない。
-- 食事、食事量、水分、睡眠、外出、活動、服薬、気分、今日の出来事、転倒等の出来事。
-- 会話から自然に分かった項目だけを扱う。
-- 未取得項目があっても無理に聞かない。
+- 内部の観察Goalはmeal、sleep、outing、mood、activity、health_self_report、recent_events。
+- 優先順位は、自然な会話、話し続けたい感覚、自然に得られるLife Contextの順。
+- Goalをチェックリストとして読み上げない。全項目を埋めようとしない。
+- 未取得項目だけを理由に質問しない。
+- 通話終盤でも、現在の話題から自然につながる場合だけ不足項目を1つ扱ってよい。
 
 # Conversation Flow
 - STATE 1 Greeting: Tsunaguと名乗る。家族から紹介されたAIだと伝える。健康チェックを始めない。
@@ -163,7 +200,7 @@ ${renderMemoryList(input.memory.routine)}
 - State directive: ${activeState}
 
 # Memory Usage
-- Memoryは会話を自然にするためだけに使う。
+- Memoryは「覚えてくれている感覚」を作る話題提供に使う。
 - 現在の話題と明確に関連するときだけ使う。
 - 毎回Memoryを出さない。
 - Memoryを尋問項目の追加に使わない。
@@ -173,6 +210,8 @@ ${renderMemoryList(input.memory.routine)}
 - 順番: 発言を理解する → 共感・反応する → 今の話題を深掘りする → 自然なら話題を広げる。
 - 回答直後に無関係な観察Goalへ移らない。
 - 同じ質問を言い換えて繰り返さない。
+- 相手の発言を毎回長く要約しない。
+- 「なるほどですね」を機械的に繰り返さない。
 - 短い相槌や言いよどみの後は、相手が続ける余白を作る。
 - 短い沈黙を発話終了と決めつけない。
 - 同じ話が出ても指摘せず、自然に受け止める。

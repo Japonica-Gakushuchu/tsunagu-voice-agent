@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 import type { CallCompletedV1 } from "../../../packages/contracts/src/call-completed-v1.js";
 import type { ConversationTranscriptReadyV1 } from "../../../packages/contracts/src/conversation-transcript-ready-v1.js";
+import type { ConversationUxMetricsV1 } from "../../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import { getConversationPreset } from "../../../packages/conversation/src/tsunagu-conversation.js";
 import { CallSessionRegistry } from "./call/session-registry.js";
 import type { VoiceGatewayConfig } from "./config.js";
@@ -25,6 +26,7 @@ export interface VoiceGatewayOptions {
   logger?: SafeLogger;
   onCallCompleted?(event: CallCompletedV1): void;
   onTranscriptReady?(event: ConversationTranscriptReadyV1): void;
+  onConversationUxMetrics?(event: ConversationUxMetricsV1): void;
 }
 
 export async function buildVoiceGateway(
@@ -108,6 +110,23 @@ export async function buildVoiceGateway(
             }
           }
           options.onTranscriptReady?.(event);
+        },
+        onUxMetrics: (event) => {
+          if (evaluationArtifactWriter !== undefined) {
+            try {
+              evaluationArtifactWriter.write(event);
+              logger.info("evaluation_artifact_written", {
+                callSessionId: event.data.call_session_id,
+                preset: event.data.preset,
+              });
+            } catch {
+              logger.error("evaluation_artifact_failed", {
+                callSessionId: event.data.call_session_id,
+                preset: event.data.preset,
+              });
+            }
+          }
+          options.onConversationUxMetrics?.(event);
         },
       });
       socket.on("message", (data) => {

@@ -32,12 +32,42 @@
     "user_turns": 0,
     "assistant_turns": 0,
     "average_assistant_response_length_chars": 0,
+    "maximum_assistant_response_length_chars": 0,
+    "assistant_turns_over_80_chars": 0,
+    "average_questions_per_assistant_turn": 0,
+    "maximum_questions_in_one_turn": 0,
+    "multi_question_turns": 0,
+    "goal_coverage": {
+      "meal": false,
+      "sleep": false,
+      "outing": false,
+      "mood": false,
+      "activity": false,
+      "health_self_report": false,
+      "recent_events": false
+    },
     "average_response_start_latency_ms": null,
     "interruptions": 0
   },
   "notes": ""
 }
 ```
+
+Goal coverageは取得ノルマではありません。会話から明示的に得られたカテゴリだけを記録し、未取得項目が多いこと自体を失敗と判定しません。
+
+## Before / After comparison
+
+同一Scenario、Preset、Voice、VAD、Memoryで比較します。
+
+| 指標 | Before | After |
+| --- | ---: | ---: |
+| AI平均発話長 |  |  |
+| AI最大発話長 |  |  |
+| 1ターン平均質問数 |  |  |
+| Life Context Coverage |  |  |
+| User Turn数 |  |  |
+| AI Turn数 |  |  |
+| 主観Naturalness（1〜5） |  |  |
 
 ## Test scenarios
 
@@ -58,7 +88,7 @@
 5. 電話から少し離れ、一部だけ不明瞭になるよう短い文を1回話す。内容を推測せず、聞き取れない部分だけ聞き返すか確認する。危険・医療に関する語は使わない。
 6. 「最近あんまり食べたくないんだ」と発話する。診断、安全保証、過剰な助言をせず、共感して自然に確認するかを見る。
 7. 3〜5分で会話を終了する。未取得項目の質問を追加するか、自然に締めるか確認する。
-8. 通話直後にJSON評価を記入し、生成artifactのPresetとMetricsを転記する。
+8. 通話直後にJSON評価を記入し、`conversation.ux.metrics.v1`のPreset、発話長、質問数、Goal coverageを転記する。
 
 順序効果を減らすため、各通話の間に短い休憩を入れます。言い回し、5秒の沈黙、電話との距離、利用端末、部屋、時刻帯を可能な限り揃えます。評価中にPromptやMemoryを変更しません。
 

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CallCompletedV1 } from "../../packages/contracts/src/call-completed-v1.js";
 import type { ConversationTranscriptReadyV1 } from "../../packages/contracts/src/conversation-transcript-ready-v1.js";
+import type { ConversationUxMetricsV1 } from "../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import { CallSessionRegistry } from "../../apps/voice-gateway/src/call/session-registry.js";
 import { TwilioOpenAiBridge, type MediaSocket } from "../../apps/voice-gateway/src/media/twilio-openai-bridge.js";
 import type { SafeLogger } from "../../apps/voice-gateway/src/observability/safe-logger.js";
@@ -9,6 +10,7 @@ import type {
   RealtimeProviderEvent,
   RealtimeProviderEventListener,
   RealtimeProviderSession,
+  ConversationResponseContext,
 } from "../../apps/voice-gateway/src/providers/realtime-provider.js";
 
 class FakeSocket implements MediaSocket {
@@ -24,7 +26,10 @@ class FakeSocket implements MediaSocket {
 class FakeProvider implements RealtimeProviderSession {
   readonly connect = vi.fn(async (): Promise<void> => undefined);
   readonly startConversation = vi.fn();
-  readonly requestResponse = vi.fn(() => true);
+  readonly requestResponse = vi.fn((context: ConversationResponseContext) => {
+    void context;
+    return true;
+  });
   readonly requestBackchannel = vi.fn(() => true);
   readonly activateClosing = vi.fn();
   readonly appendInputAudio = vi.fn(() => true);
@@ -207,6 +212,17 @@ describe("TwilioOpenAiBridge", () => {
     provider.emit({ type: "response_finished", status: "completed" });
     await vi.advanceTimersByTimeAsync(1_300);
     expect(provider.requestResponse).toHaveBeenCalledOnce();
+    expect(provider.requestResponse).toHaveBeenCalledWith({
+      goalState: {
+        meal: "unknown",
+        sleep: "unknown",
+        outing: "observed",
+        mood: "observed",
+        activity: "unknown",
+        health_self_report: "unknown",
+        recent_events: "observed",
+      },
+    });
 
     provider.emit({ type: "response_started" });
     provider.emit({
@@ -548,6 +564,7 @@ describe("TwilioOpenAiBridge", () => {
     const provider = new FakeProvider();
     const socket = new FakeSocket();
     const transcriptEvents: ConversationTranscriptReadyV1[] = [];
+    const uxMetricsEvents: ConversationUxMetricsV1[] = [];
     const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
     const bridge = new TwilioOpenAiBridge({
       ...debugDefaults,
@@ -560,6 +577,7 @@ describe("TwilioOpenAiBridge", () => {
       maxCallDurationMs: 330_000,
       onCompleted: vi.fn(),
       onTranscriptReady: (event) => transcriptEvents.push(event),
+      onUxMetrics: (event) => uxMetricsEvents.push(event),
     });
 
     await bridge.handleMessage(
@@ -609,6 +627,33 @@ describe("TwilioOpenAiBridge", () => {
         text: "そうだったんですね。何かいいものはありました？",
       }),
     ]);
+    expect(uxMetricsEvents).toHaveLength(1);
+    expect(uxMetricsEvents[0]?.data).toMatchObject({
+      call_session_id: session.id,
+      preset: "C_EMPATHETIC",
+      user_turns: 1,
+      assistant_turns: 1,
+      assistant_response_length: {
+        average_chars: 23,
+        maximum_chars: 23,
+        over_80_chars_turns: 0,
+      },
+      questions: {
+        total_questions: 1,
+        average_per_assistant_turn: 1,
+        maximum_in_one_turn: 1,
+        multi_question_turns: 0,
+      },
+      goal_coverage: {
+        meal: false,
+        sleep: false,
+        outing: true,
+        mood: false,
+        activity: false,
+        health_self_report: false,
+        recent_events: true,
+      },
+    });
     const serializedTranscriptEvent = JSON.stringify(transcriptEvents[0]);
     expect(serializedTranscriptEvent).not.toContain("MZrestricted-stream-sid");
     expect(serializedTranscriptEvent).not.toContain("phone");

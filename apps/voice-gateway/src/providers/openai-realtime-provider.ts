@@ -2,6 +2,7 @@ import WebSocket, { type ClientOptions, type RawData } from "ws";
 
 import {
   buildDebugSimplePrompt,
+  buildConversationResponseInstructions,
   buildTsunaguPrompt,
   type ConversationPreset,
   type MockMemory,
@@ -17,6 +18,7 @@ import type {
   RealtimeResponseStatus,
   RealtimeResponseStatusReason,
   RealtimeProviderSession,
+  ConversationResponseContext,
 } from "./realtime-provider.js";
 
 export interface OpenAiRealtimeProviderConfig {
@@ -293,13 +295,12 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
     this.#greetingRequested = true;
   }
 
-  requestResponse(): boolean {
+  requestResponse(context: ConversationResponseContext): boolean {
     return this.#sendResponseCreate({
       type: "response.create",
       response: {
         output_modalities: ["audio"],
-        instructions:
-          "直前のUser Turn全体に対して1回だけ返答する。日本語で通常2文、必要なら短い3文まで話す。まず共感し、相手が話した具体的な内容へ短く反応する。そのうえで、必要な場合だけ質問を1つする。一言だけで終わらせず、長い復唱や説明もしない。分かりやすい日常語を使う。",
+        instructions: buildConversationResponseInstructions(context.goalState),
       },
     });
   }

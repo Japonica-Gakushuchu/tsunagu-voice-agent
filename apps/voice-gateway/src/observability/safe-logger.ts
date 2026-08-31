@@ -1,5 +1,6 @@
 import type { CallState } from "../call/state-machine.js";
 import type { ConversationPresetName } from "../../../../packages/conversation/src/tsunagu-conversation.js";
+import type { ConversationGoalCoverage } from "../../../../packages/conversation/src/conversation-goals.js";
 import type {
   RealtimeLifecycleEventType,
   RealtimeProviderErrorCode,
@@ -59,6 +60,12 @@ export interface SafeLogFields {
   userTurns?: number;
   assistantTurns?: number;
   averageAssistantResponseLengthChars?: number;
+  maximumAssistantResponseLengthChars?: number;
+  responsesOver80Chars?: number;
+  averageQuestionsPerAssistantTurn?: number;
+  maximumQuestionsInOneTurn?: number;
+  multiQuestionTurns?: number;
+  goalCoverage?: ConversationGoalCoverage;
   responseStartLatencyMs?: number | null;
   interruptions?: number;
   outcome?: "completed" | "failed" | "incomplete";
