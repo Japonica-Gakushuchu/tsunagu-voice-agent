@@ -6,7 +6,6 @@ data/
 *.db-wal
 analysis-history/
 transcript-analysis-result.json
-fixtures/transcripts/
 
 .env
 .env.*
