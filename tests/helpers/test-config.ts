@@ -11,6 +11,8 @@ export function createTestConfig(): VoiceGatewayConfig {
     openAiRealtimeModel: "gpt-realtime-test",
   openAiRealtimeVoice: "marin",
   openAiTranscriptionModel: "gpt-4o-mini-transcribe",
+    openAiAnalysisModel: "gpt-5-mini",
+    autoAnalyzeTranscripts: false,
     maxCallDurationMs: 180_000,
     databasePath: "data/test.db",
     familyJwtIssuer: "tsunagu-family-auth",

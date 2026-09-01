@@ -57,8 +57,8 @@ const silentLogger: SafeLogger = {
   error: vi.fn(),
 };
 
-function createStartedSession(sessions: CallSessionRegistry) {
-  const session = sessions.createInbound();
+function createStartedSession(sessions: CallSessionRegistry, identity?: { familyId: string; subjectId: string }) {
+  const session = sessions.createInbound(identity);
   session.stateMachine.transition("validate_webhook");
   session.stateMachine.transition("request_stream");
   return session;
@@ -141,7 +141,7 @@ describe("TwilioOpenAiBridge", () => {
 
   it("collects user and assistant transcripts without adding them to call.completed", async () => {
     const sessions = new CallSessionRegistry();
-    const session = createStartedSession(sessions);
+    const session = createStartedSession(sessions, { familyId: "family-1", subjectId: "senior-1" });
     const provider = new FakeProvider();
     const socket = new FakeSocket();
     const completed: CallCompletedV1[] = [];
@@ -163,6 +163,8 @@ describe("TwilioOpenAiBridge", () => {
 
     expect(onTranscriptReady).toHaveBeenCalledWith({
       callSessionId: session.id,
+      familyId: "family-1",
+      subjectId: "senior-1",
       turns: [
         { speaker: "user", text: "よく眠れたよ。" },
         { speaker: "assistant", text: "それはよかったです。" },

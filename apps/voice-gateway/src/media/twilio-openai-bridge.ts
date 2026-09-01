@@ -33,6 +33,8 @@ export interface TwilioOpenAiBridgeDependencies {
 
 export interface CallTranscript {
   callSessionId: string;
+  familyId?: string;
+  subjectId?: string;
   turns: Array<{ speaker: "user" | "assistant"; text: string }>;
   text: string;
 }
@@ -264,11 +266,14 @@ export class TwilioOpenAiBridge {
       startedAt: session.startedAt,
       endedAt,
       disconnectReason: reason,
+      ...(session.subjectId ? { subjectId: session.subjectId } : {}),
     });
     if (this.#transcriptTurns.length > 0) {
       const turns = this.#transcriptTurns.map((turn) => ({ ...turn }));
       this.#dependencies.onTranscriptReady?.({
         callSessionId: session.id,
+        ...(session.familyId ? { familyId: session.familyId } : {}),
+        ...(session.subjectId ? { subjectId: session.subjectId } : {}),
         turns,
         text: turns.map((turn) => `${turn.speaker === "user" ? "ユーザー" : "AI"}: ${turn.text}`).join("\n"),
       });

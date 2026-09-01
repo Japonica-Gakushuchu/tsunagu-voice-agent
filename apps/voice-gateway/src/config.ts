@@ -18,8 +18,14 @@ const environmentSchema = z.object({
   OPENAI_REALTIME_MODEL: z.string().min(1).default("gpt-realtime-2.1"),
   OPENAI_REALTIME_VOICE: z.string().min(1).default("marin"),
   OPENAI_TRANSCRIPTION_MODEL: z.string().min(1).default("gpt-4o-mini-transcribe"),
+  OPENAI_ANALYSIS_MODEL: z.string().min(1).default("gpt-5-mini"),
+  AUTO_ANALYZE_TRANSCRIPTS: z.enum(["true", "false"]).default("false"),
   MAX_CALL_DURATION_SECONDS: z.coerce.number().int().min(30).max(600).default(180),
   DATABASE_PATH: z.string().min(1).default("data/tsunagu.db"),
+  PHONE_IDENTITY_HMAC_SECRET: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().min(32).optional(),
+  ),
   FAMILY_JWT_SECRET: z.preprocess(
     (value) => value === "" ? undefined : value,
     z.string().min(32).optional(),
@@ -38,8 +44,11 @@ export interface VoiceGatewayConfig {
   openAiRealtimeModel: string;
   openAiRealtimeVoice: string;
   openAiTranscriptionModel: string;
+  openAiAnalysisModel: string;
+  autoAnalyzeTranscripts: boolean;
   maxCallDurationMs: number;
   databasePath: string;
+  phoneIdentityHmacSecret?: string;
   familyJwtSecret?: string;
   familyJwtIssuer: string;
   familyJwtAudience: string;
@@ -81,8 +90,13 @@ export function loadVoiceGatewayConfig(
     openAiRealtimeModel: result.data.OPENAI_REALTIME_MODEL,
     openAiRealtimeVoice: result.data.OPENAI_REALTIME_VOICE,
     openAiTranscriptionModel: result.data.OPENAI_TRANSCRIPTION_MODEL,
+    openAiAnalysisModel: result.data.OPENAI_ANALYSIS_MODEL,
+    autoAnalyzeTranscripts: result.data.AUTO_ANALYZE_TRANSCRIPTS === "true",
     maxCallDurationMs: result.data.MAX_CALL_DURATION_SECONDS * 1_000,
     databasePath: result.data.DATABASE_PATH,
+    ...(result.data.PHONE_IDENTITY_HMAC_SECRET
+      ? { phoneIdentityHmacSecret: result.data.PHONE_IDENTITY_HMAC_SECRET }
+      : {}),
     familyJwtIssuer: result.data.FAMILY_JWT_ISSUER,
     familyJwtAudience: result.data.FAMILY_JWT_AUDIENCE,
     ...(result.data.FAMILY_JWT_SECRET

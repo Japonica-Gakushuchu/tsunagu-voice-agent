@@ -108,3 +108,21 @@ SQLiteファイル、WAL、`.env` はGit管理対象外です。実運用では�
 `audit_events`には、共有同意の付与・取消、Family projection生成、通知ACKを記録します。監査metadataはステータス、policy version、共有対象トピック名だけに制限し、transcript、observation、summary、evidence、confidence、JWT、secretは保存しません。
 
 Family向けテキストはprojection生成直前にも検査します。口座・認証情報や断定的な診断表現を含むもの、および240文字を超えるものは共有対象から除外します。承認済みかつ安全な根拠が残らない場合は、`normal`ではなく`overall_status=insufficient_information`とします。
+
+## 通話IDの対応付けと自動解析
+
+電話番号そのものはDBへ保存しません。`PHONE_IDENTITY_HMAC_SECRET`を使ったHMAC-SHA256検索値を`inbound_identities`へ保存し、`family_id / subject_person_id`へ対応付けます。同じ検索値を別の高齢者へ再登録することはできません。
+
+```env
+PHONE_IDENTITY_HMAC_SECRET=32文字以上のランダムな秘密値
+OPENAI_ANALYSIS_MODEL=gpt-5-mini
+AUTO_ANALYZE_TRANSCRIPTS=true
+```
+
+高齢者と家族を先に登録した後、E.164形式の電話番号を登録します。コマンド出力や監査ログにも電話番号は表示しません。
+
+```powershell
+npm run identity:register-phone -- --family-id family-001 --subject-id senior-001 --phone +819012345678
+```
+
+自動解析を有効にすると、許可リストに含まれていてもDBへ登録されていない発信元は拒否されます。登録済み通話だけが`family_id / subject_id`付きの内部transcriptになり、通話終了後にStructured Output解析とDB保存を行います。公開用`call.completed.v1`にはtranscriptを含めません。

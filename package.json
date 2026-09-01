@@ -15,6 +15,7 @@
     "db:seed": "node --import tsx apps/voice-gateway/src/database/seed.ts",
     "family:test-token": "node --import tsx apps/voice-gateway/src/family/issue-test-token.ts",
     "family:consent": "node --import tsx apps/voice-gateway/src/family/consent-poc.ts",
+    "identity:register-phone": "node --import tsx apps/voice-gateway/src/identity/register-phone-identity.ts",
     "dev": "node --import tsx apps/voice-gateway/src/index.ts",
     "start": "node dist/apps/voice-gateway/src/index.js",
     "lint": "eslint .",

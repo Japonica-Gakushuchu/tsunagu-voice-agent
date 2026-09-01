@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import twilio from "twilio";
 
 import type { VoiceGatewayConfig } from "../config.js";
+import type { InboundIdentity } from "../analysis/analysis-store.js";
 import type { CallSessionRegistry } from "../call/session-registry.js";
 import { PhoneNumberAllowlist } from "../security/phone-allowlist.js";
 import {
@@ -21,6 +22,7 @@ export async function registerTwilioVoiceWebhook(
   input: {
     config: VoiceGatewayConfig;
     sessions: CallSessionRegistry;
+    identityResolver?: (phoneNumber: string) => InboundIdentity | undefined;
   },
 ): Promise<void> {
   const allowlist = new PhoneNumberAllowlist(input.config.allowedPhoneNumbers);
@@ -44,11 +46,16 @@ export async function registerTwilioVoiceWebhook(
       return reply.code(401).type("text/plain").send("Unauthorized");
     }
 
-    if (!allowlist.allows(parameters.From)) {
+    const caller = parameters.From;
+    if (typeof caller !== "string" || !allowlist.allows(caller)) {
       return reply.code(403).type("text/plain").send("Forbidden");
     }
 
-    const session = input.sessions.createInbound();
+    const identity = input.identityResolver?.(caller);
+    if (input.identityResolver && !identity) {
+      return reply.code(403).type("text/plain").send("Forbidden");
+    }
+    const session = input.sessions.createInbound(identity);
     session.stateMachine.transition("validate_webhook");
     session.stateMachine.transition("request_stream");
 

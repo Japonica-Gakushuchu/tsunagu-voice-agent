@@ -8,6 +8,8 @@ export interface CallSession {
   startedAt: Date;
   stateMachine: CallStateMachine;
   claimed: boolean;
+  familyId?: string;
+  subjectId?: string;
 }
 
 export class CallSessionRegistry {
@@ -17,13 +19,14 @@ export class CallSessionRegistry {
     return this.#sessions.size;
   }
 
-  createInbound(): CallSession {
+  createInbound(identity?: { familyId: string; subjectId: string }): CallSession {
     const session: CallSession = {
       id: randomUUID(),
       direction: "inbound",
       startedAt: new Date(),
       stateMachine: new CallStateMachine(),
       claimed: false,
+      ...(identity ? { familyId: identity.familyId, subjectId: identity.subjectId } : {}),
     };
     this.#sessions.set(session.id, session);
     return session;

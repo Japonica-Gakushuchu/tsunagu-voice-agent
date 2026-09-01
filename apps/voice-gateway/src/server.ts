@@ -6,9 +6,11 @@ import { dirname, resolve } from "node:path";
 
 import type { CallCompletedV1 } from "../../../packages/contracts/src/call-completed-v1.js";
 import { AnalysisStore } from "./analysis/analysis-store.js";
+import { processCallTranscript, type StructuredTranscriptAnalyzer } from "./analysis/post-call-pipeline.js";
 import { CallSessionRegistry } from "./call/session-registry.js";
 import type { VoiceGatewayConfig } from "./config.js";
 import { registerFamilyApi } from "./family/family-api.js";
+import { createPhoneLookupHash } from "./identity/phone-identity.js";
 import { TwilioOpenAiBridge, type CallTranscript } from "./media/twilio-openai-bridge.js";
 import { ConsoleSafeLogger, type SafeLogger } from "./observability/safe-logger.js";
 import { OpenAiRealtimeProvider } from "./providers/openai-realtime-provider.js";
@@ -27,6 +29,8 @@ export interface VoiceGatewayOptions {
   onCallCompleted?(event: CallCompletedV1): void;
   onTranscriptReady?(transcript: CallTranscript): void;
   analysisStore?: AnalysisStore;
+  identityResolver?: (phoneNumber: string) => { familyId: string; subjectId: string } | undefined;
+  structuredAnalyzer?: StructuredTranscriptAnalyzer;
 }
 
 export async function buildVoiceGateway(
@@ -46,16 +50,45 @@ export async function buildVoiceGateway(
         transcriptionModel: config.openAiTranscriptionModel,
       }));
 
-  await app.register(formbody);
-  await app.register(websocket, { options: { maxPayload: 1_000_000 } });
-  await registerTwilioVoiceWebhook(app, { config, sessions });
-
   let ownedStore: AnalysisStore | undefined;
-  if (config.familyJwtSecret) {
+  let store = options.analysisStore;
+  if (!store && (config.familyJwtSecret || config.phoneIdentityHmacSecret || config.autoAnalyzeTranscripts)) {
     const databasePath = resolve(process.cwd(), config.databasePath);
     await mkdir(dirname(databasePath), { recursive: true });
-    const store = options.analysisStore ?? new AnalysisStore(databasePath);
-    if (!options.analysisStore) ownedStore = store;
+    store = new AnalysisStore(databasePath);
+    ownedStore = store;
+  }
+  const identitySecret = config.phoneIdentityHmacSecret;
+  const identityResolver = options.identityResolver ?? (
+    identitySecret && store
+      ? (phoneNumber: string) => store?.resolveInboundIdentity(
+        "twilio", createPhoneLookupHash(phoneNumber, identitySecret),
+      )
+      : undefined
+  );
+  if (config.autoAnalyzeTranscripts && (!store || !identityResolver)) {
+    throw new Error("automatic transcript analysis requires a database and phone identity mapping");
+  }
+  const transcriptHandler = (transcript: CallTranscript): void => {
+    options.onTranscriptReady?.(transcript);
+    if (!config.autoAnalyzeTranscripts || !store) return;
+    void processCallTranscript({
+      transcript, store, apiKey: config.openAiApiKey, model: config.openAiAnalysisModel,
+      ...(options.structuredAnalyzer ? { analyzer: options.structuredAnalyzer } : {}),
+    }).then(
+      () => logger.info("call_analysis_saved", { callSessionId: transcript.callSessionId }),
+      () => logger.error("call_analysis_failed", { callSessionId: transcript.callSessionId }),
+    );
+  };
+
+  await app.register(formbody);
+  await app.register(websocket, { options: { maxPayload: 1_000_000 } });
+  await registerTwilioVoiceWebhook(app, {
+    config, sessions,
+    ...(identityResolver ? { identityResolver } : {}),
+  });
+
+  if (config.familyJwtSecret && store) {
     await registerFamilyApi(app, {
       store,
       jwt: {
@@ -64,8 +97,8 @@ export async function buildVoiceGateway(
         audience: config.familyJwtAudience,
       },
     });
-    app.addHook("onClose", async () => ownedStore?.close());
   }
+  app.addHook("onClose", async () => ownedStore?.close());
 
   app.get("/health", async () => ({ status: "ok" }));
   app.get(
@@ -96,7 +129,7 @@ export async function buildVoiceGateway(
         logger,
         maxCallDurationMs: config.maxCallDurationMs,
         onCompleted: options.onCallCompleted ?? (() => undefined),
-        ...(options.onTranscriptReady ? { onTranscriptReady: options.onTranscriptReady } : {}),
+        onTranscriptReady: transcriptHandler,
       });
       socket.on("message", (data) => {
         void bridge.handleMessage(data.toString());

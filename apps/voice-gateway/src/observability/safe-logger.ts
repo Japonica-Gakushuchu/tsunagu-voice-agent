@@ -5,6 +5,8 @@ export type SafeLogEvent =
   | "call_completed"
   | "media_stream_rejected"
   | "realtime_provider_failed"
+  | "call_analysis_saved"
+  | "call_analysis_failed"
   | "gateway_started";
 
 export interface SafeLogFields {

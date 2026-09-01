@@ -89,4 +89,25 @@ describe("Twilio voice webhook", () => {
     expect(response.body).toContain("接続を終了します");
     expect(sessions.size).toBe(1);
   });
+
+  it("rejects an allowed but unregistered caller when identity resolution is enabled", async () => {
+    const config = createTestConfig();
+    const sessions = new CallSessionRegistry();
+    app = await buildVoiceGateway(config, { sessions, identityResolver: () => undefined });
+    const parameters = { From: "+815000000001" };
+    const signature = twilio.getExpectedTwilioSignature(
+      config.twilioAuthToken,
+      `${config.publicBaseUrl}${TWILIO_VOICE_WEBHOOK_PATH}`,
+      parameters,
+    );
+
+    const response = await app.inject({
+      method: "POST", url: TWILIO_VOICE_WEBHOOK_PATH,
+      headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": signature },
+      payload: new URLSearchParams(parameters).toString(),
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(sessions.size).toBe(0);
+  });
 });

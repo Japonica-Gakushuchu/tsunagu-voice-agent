@@ -21,6 +21,7 @@ type AuditRow = { id: string; event_type: string; family_id: string; actor_perso
 export type StoredAnalysis = { callId: string; transcript: string; analysis: TranscriptAnalysis; analyzedAt: string };
 export type FamilyNotification = FamilyNotificationV1;
 export type FamilyRole = "senior" | "child";
+export type InboundIdentity = { familyId: string; subjectId: string };
 export type AuditEvent = {
   id: string;
   eventType: string;
@@ -155,6 +156,19 @@ export class AnalysisStore {
       );
       CREATE INDEX IF NOT EXISTS idx_audit_events_family_time
         ON audit_events(family_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS inbound_identities (
+        provider TEXT NOT NULL,
+        lookup_hash TEXT NOT NULL,
+        family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+        subject_person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(provider, lookup_hash),
+        FOREIGN KEY(family_id, subject_person_id)
+          REFERENCES family_members(family_id, person_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_inbound_identities_subject
+        ON inbound_identities(family_id, subject_person_id);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, CURRENT_TIMESTAMP);
@@ -164,6 +178,7 @@ export class AnalysisStore {
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (7, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (8, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (9, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (10, CURRENT_TIMESTAMP);
       DELETE FROM family_notifications
         WHERE json_extract(payload_json, '$.schema_version') IS NULL
            OR json_extract(payload_json, '$.schema_version') != 'family_projection.v1';
@@ -177,6 +192,35 @@ export class AnalysisStore {
       this.#database.prepare(`INSERT INTO family_members(family_id,person_id,role) VALUES (?,?,?)
         ON CONFLICT(family_id,person_id) DO UPDATE SET role=excluded.role`).run(input.familyId, input.personId, input.role);
     })();
+  }
+
+  registerInboundIdentity(input: { provider: "twilio"; lookupHash: string; familyId: string; subjectId: string }): void {
+    if (!/^[a-f0-9]{64}$/.test(input.lookupHash)) throw new Error("invalid identity lookup hash");
+    const member = this.#database.prepare("SELECT role FROM family_members WHERE family_id=? AND person_id=?")
+      .get(input.familyId, input.subjectId) as { role: string } | undefined;
+    if (member?.role !== "senior") throw new Error("inbound identity subject must be the senior member of the family");
+    this.#database.transaction(() => {
+      const existing = this.#database.prepare(`SELECT family_id,subject_person_id FROM inbound_identities
+        WHERE provider=? AND lookup_hash=?`).get(input.provider, input.lookupHash) as { family_id: string; subject_person_id: string } | undefined;
+      if (existing && (existing.family_id !== input.familyId || existing.subject_person_id !== input.subjectId)) {
+        throw new Error("inbound identity is already assigned to another subject");
+      }
+      this.#database.prepare(`INSERT INTO inbound_identities(provider,lookup_hash,family_id,subject_person_id)
+        VALUES (?,?,?,?) ON CONFLICT(provider,lookup_hash) DO UPDATE SET updated_at=CURRENT_TIMESTAMP`)
+        .run(input.provider, input.lookupHash, input.familyId, input.subjectId);
+      this.#recordAudit({
+        eventType: "inbound_identity.registered.v1", familyId: input.familyId,
+        actorPersonId: input.subjectId, subjectPersonId: input.subjectId,
+        metadata: { provider: input.provider },
+      });
+    })();
+  }
+
+  resolveInboundIdentity(provider: "twilio", lookupHash: string): InboundIdentity | undefined {
+    if (!/^[a-f0-9]{64}$/.test(lookupHash)) return undefined;
+    const row = this.#database.prepare(`SELECT family_id,subject_person_id FROM inbound_identities
+      WHERE provider=? AND lookup_hash=?`).get(provider, lookupHash) as { family_id: string; subject_person_id: string } | undefined;
+    return row ? { familyId: row.family_id, subjectId: row.subject_person_id } : undefined;
   }
 
   setFamilyTopicConsent(input: { familyId: string; subjectId: string; topic: FamilyTopic; granted: boolean; policyVersion: string; occurredAt?: string }): void {
