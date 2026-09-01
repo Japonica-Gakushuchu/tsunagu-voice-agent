@@ -1,0 +1,81 @@
+# 会話分析DBと家族アプリAPI
+
+会話から家族アプリまでのデータフローは次のとおりです。
+
+```text
+conversation + transcript
+  -> transcript analysis JSON
+  -> daily_state / baseline / memory
+  -> family_notifications (Outbox)
+  -> Family API
+  -> 家族側アプリ
+```
+
+## DB構成
+
+| テーブル | 役割 | 家族APIへ公開 |
+| --- | --- | --- |
+| `families` | 家族単位の共有境界となるopaque ID | APIパスで使用 |
+| `persons` / `family_members` | 高齢者・子供それぞれのopaque IDと役割 | 認可に使用 |
+| `conversation_owners` | 会話と家族・高齢者本人の対応 | 公開しない |
+| `conversations` | 通話ID、対象者のopaque ID、状態、解析日時 | IDのみ通知に含む |
+| `transcripts` | 会話全文 | 公開しない |
+| `conversation_analyses` | スキーマ検証済み解析JSON | 公開しない |
+| `daily_states` | 当日の状態 | 通知候補へ変換した内容のみ |
+| `baselines` | 履歴件数と変化シグナル | 通知候補へ変換した内容のみ |
+| `memories` | 会話メモ、感度、共有範囲、承認要否 | `family_candidate` の候補のみ |
+| `family_notifications` | 家族アプリ連携用Outbox | 公開する |
+
+1回の解析保存はトランザクションで行います。同じ `call_id` の再解析は会話、Transcript、派生データを更新し、未配信Outboxを再生成します。配信済みイベントは監査のため残します。
+
+## 設定と解析
+
+共同開発者はDBファイルを受け取る代わりに、次のコマンドで同じスキーマと架空IDを再現できます。
+
+```bash
+npm run db:setup
+npm run db:seed
+```
+
+seedは`family-demo / senior-demo / child-demo`だけを登録し、会話・解析結果・個人情報は含みません。
+
+```env
+DATABASE_PATH=data/tsunagu.db
+FAMILY_API_TOKEN=32文字以上のランダムな秘密値
+```
+
+```bash
+npm run analyze -- \
+  --transcript fixtures/transcript.txt \
+  --call-id call-001 \
+  --family-id family-001 \
+  --subject-id person-opaque-001
+```
+
+`family_id`は家族間で共通、`subject_id`は独居高齢者本人の固有`person_id`です。両方とも必須です。1家族につき高齢者は1人、子供は複数人登録できます。Baseline履歴は`family_id + subject_id`の両方で絞り込みます。
+
+## Family API
+
+すべてのリクエストで次のヘッダーが必要です。
+
+```http
+Authorization: Bearer <FAMILY_API_TOKEN>
+```
+
+未配信イベントの取得:
+
+```http
+GET /v1/families/{familyId}/notifications?limit=50
+X-Person-Id: <子供本人のperson_id>
+```
+
+取得成功後のACK:
+
+```http
+POST /v1/families/{familyId}/notifications/{eventId}/ack
+X-Person-Id: <子供本人のperson_id>
+```
+
+ACKは成功時 `204 No Content` を返します。通知は少なくとも1回配信される前提なので、家族側は `eventId` で重複排除してください。APIは会話全文や `record_only` のMemoryを返しません。
+
+SQLiteファイル、WAL、`.env` はGit管理対象外です。実運用では保存ボリュームの暗号化、APIのネットワーク制限、トークンのSecret Manager管理、バックアップ、Retention削除を追加してください。

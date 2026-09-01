@@ -1,6 +1,12 @@
 node_modules/
 dist/
 coverage/
+data/
+*.db-shm
+*.db-wal
+analysis-history/
+transcript-analysis-result.json
+fixtures/transcripts/
 
 .env
 .env.*

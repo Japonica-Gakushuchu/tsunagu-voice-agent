@@ -11,5 +11,6 @@ export function createTestConfig(): VoiceGatewayConfig {
     openAiRealtimeModel: "gpt-realtime-test",
     openAiRealtimeVoice: "marin",
     maxCallDurationMs: 180_000,
+    databasePath: "data/test.db",
   };
 }

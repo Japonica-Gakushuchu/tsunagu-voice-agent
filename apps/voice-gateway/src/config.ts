@@ -18,6 +18,11 @@ const environmentSchema = z.object({
   OPENAI_REALTIME_MODEL: z.string().min(1).default("gpt-realtime-2.1"),
   OPENAI_REALTIME_VOICE: z.string().min(1).default("marin"),
   MAX_CALL_DURATION_SECONDS: z.coerce.number().int().min(30).max(600).default(180),
+  DATABASE_PATH: z.string().min(1).default("data/tsunagu.db"),
+  FAMILY_API_TOKEN: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().min(32).optional(),
+  ),
 });
 
 export interface VoiceGatewayConfig {
@@ -30,6 +35,8 @@ export interface VoiceGatewayConfig {
   openAiRealtimeModel: string;
   openAiRealtimeVoice: string;
   maxCallDurationMs: number;
+  databasePath: string;
+  familyApiToken?: string;
 }
 
 export class ConfigurationError extends Error {
@@ -68,5 +75,9 @@ export function loadVoiceGatewayConfig(
     openAiRealtimeModel: result.data.OPENAI_REALTIME_MODEL,
     openAiRealtimeVoice: result.data.OPENAI_REALTIME_VOICE,
     maxCallDurationMs: result.data.MAX_CALL_DURATION_SECONDS * 1_000,
+    databasePath: result.data.DATABASE_PATH,
+    ...(result.data.FAMILY_API_TOKEN
+      ? { familyApiToken: result.data.FAMILY_API_TOKEN }
+      : {}),
   };
 }
