@@ -49,6 +49,35 @@ const environmentSchema = z.object({
     .min(30)
     .max(600)
     .default(330),
+  TSUNAGU_OBSERVATION_API_URL: z
+    .string()
+    .url()
+    .refine((value) => {
+      const url = new URL(value);
+      return url.protocol === "https:"
+        && url.pathname === "/api/internal/observations"
+        && !url.search
+        && !url.hash;
+    }, "must be the HTTPS Observation endpoint")
+    .optional(),
+  TSUNAGU_OBSERVATION_INGEST_KEY: z.string().min(32).optional(),
+  TSUNAGU_FAMILY_ID: z.string().uuid().optional(),
+  TSUNAGU_PERSON_ID: z.string().uuid().optional(),
+}).superRefine((value, context) => {
+  const observationValues = [
+    value.TSUNAGU_OBSERVATION_API_URL,
+    value.TSUNAGU_OBSERVATION_INGEST_KEY,
+    value.TSUNAGU_FAMILY_ID,
+    value.TSUNAGU_PERSON_ID,
+  ];
+  const configuredCount = observationValues.filter(Boolean).length;
+  if (configuredCount !== 0 && configuredCount !== observationValues.length) {
+    context.addIssue({
+      code: "custom",
+      path: ["TSUNAGU_OBSERVATION_API_URL"],
+      message: "all Observation handoff variables must be configured together",
+    });
+  }
 });
 
 export interface VoiceGatewayConfig {
@@ -69,6 +98,12 @@ export interface VoiceGatewayConfig {
   debugSimplePrompt: boolean;
   debugDisableBargeIn: boolean;
   maxCallDurationMs: number;
+  observationHandoff?: {
+    apiUrl: string;
+    ingestKey: string;
+    familyId: string;
+    personId: string;
+  };
 }
 
 export class ConfigurationError extends Error {
@@ -126,5 +161,18 @@ export function loadVoiceGatewayConfig(
     debugSimplePrompt: result.data.DEBUG_SIMPLE_PROMPT === "true",
     debugDisableBargeIn: result.data.DEBUG_DISABLE_BARGE_IN === "true",
     maxCallDurationMs: result.data.MAX_CALL_DURATION_SECONDS * 1_000,
+    ...(result.data.TSUNAGU_OBSERVATION_API_URL
+      && result.data.TSUNAGU_OBSERVATION_INGEST_KEY
+      && result.data.TSUNAGU_FAMILY_ID
+      && result.data.TSUNAGU_PERSON_ID
+      ? {
+          observationHandoff: {
+            apiUrl: result.data.TSUNAGU_OBSERVATION_API_URL,
+            ingestKey: result.data.TSUNAGU_OBSERVATION_INGEST_KEY,
+            familyId: result.data.TSUNAGU_FAMILY_ID,
+            personId: result.data.TSUNAGU_PERSON_ID,
+          },
+        }
+      : {}),
   };
 }

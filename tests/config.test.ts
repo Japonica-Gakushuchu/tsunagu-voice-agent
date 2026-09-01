@@ -59,4 +59,29 @@ describe("Voice Gateway conversation configuration", () => {
       new ConfigurationError(["TSUNAGU_MOCK_MEMORY_JSON"]),
     );
   });
+
+  it("enables Observation handoff only when all identity and credential values are valid", () => {
+    const config = loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_OBSERVATION_API_URL:
+        "https://family.example.test/api/internal/observations",
+      TSUNAGU_OBSERVATION_INGEST_KEY: "x".repeat(32),
+      TSUNAGU_FAMILY_ID: "00000000-0000-4000-8000-000000000010",
+      TSUNAGU_PERSON_ID: "00000000-0000-4000-8000-000000000011",
+    });
+
+    expect(config.observationHandoff).toMatchObject({
+      apiUrl: "https://family.example.test/api/internal/observations",
+      familyId: "00000000-0000-4000-8000-000000000010",
+      personId: "00000000-0000-4000-8000-000000000011",
+    });
+  });
+
+  it("rejects partially configured Observation handoff", () => {
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_OBSERVATION_API_URL:
+        "https://family.example.test/api/internal/observations",
+    })).toThrowError(new ConfigurationError(["TSUNAGU_OBSERVATION_API_URL"]));
+  });
 });
