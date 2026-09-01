@@ -205,7 +205,7 @@ describe("TwilioOpenAiBridge", () => {
     bridge.handleSocketClosed();
   });
 
-  it("releases a safe short phrase before the whole response finishes", async () => {
+  it("holds a safe phrase until the whole response passes the safety gate", async () => {
     const sessions = new CallSessionRegistry();
     const session = createStartedSession(sessions);
     const provider = new FakeProvider();
@@ -220,6 +220,9 @@ describe("TwilioOpenAiBridge", () => {
     }));
     provider.emit({ type: "output_audio", payload: "phrase-audio" });
     provider.emit({ type: "assistant_transcript_delta", text: "今日はいい天気ですね。" });
+
+    expect(socket.sent.some((message) => message.includes("phrase-audio"))).toBe(false);
+    provider.emit({ type: "response_finished" });
 
     expect(socket.sent.map((message) => JSON.parse(message))).toContainEqual({
       event: "media", streamSid: "MZtest", media: { payload: "phrase-audio" },

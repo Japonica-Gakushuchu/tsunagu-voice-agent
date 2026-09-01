@@ -27,6 +27,8 @@ export interface SafeLogFields {
     | "unknown"
     | "diagnosis_or_cognitive_inference"
     | "medical_certainty"
+    | "medication_instruction"
+    | "treatment_instruction"
     | "missing_transcript"
     | "output_too_large";
 }
