@@ -1,13 +1,17 @@
 import formbody from "@fastify/formbody";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
+import { mkdir } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 
 import type { CallCompletedV1 } from "../../../packages/contracts/src/call-completed-v1.js";
 import type { ConversationTranscriptReadyV1 } from "../../../packages/contracts/src/conversation-transcript-ready-v1.js";
 import type { ConversationUxMetricsV1 } from "../../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import { getConversationPreset } from "../../../packages/conversation/src/tsunagu-conversation.js";
+import { AnalysisStore } from "./analysis/analysis-store.js";
 import { CallSessionRegistry } from "./call/session-registry.js";
 import type { VoiceGatewayConfig } from "./config.js";
+import { registerFamilyApi } from "./family/family-api.js";
 import { TwilioOpenAiBridge } from "./media/twilio-openai-bridge.js";
 import { EvaluationArtifactWriter } from "./observability/evaluation-artifact-writer.js";
 import { ConsoleSafeLogger, type SafeLogger } from "./observability/safe-logger.js";
@@ -27,6 +31,7 @@ export interface VoiceGatewayOptions {
   onCallCompleted?(event: CallCompletedV1): void;
   onTranscriptReady?(event: ConversationTranscriptReadyV1): void;
   onConversationUxMetrics?(event: ConversationUxMetricsV1): void;
+  analysisStore?: AnalysisStore;
 }
 
 export async function buildVoiceGateway(
@@ -59,6 +64,16 @@ export async function buildVoiceGateway(
   await app.register(formbody);
   await app.register(websocket, { options: { maxPayload: 1_000_000 } });
   await registerTwilioVoiceWebhook(app, { config, sessions });
+
+  let ownedStore: AnalysisStore | undefined;
+  if (config.familyApiToken) {
+    const databasePath = resolve(process.cwd(), config.databasePath);
+    await mkdir(dirname(databasePath), { recursive: true });
+    const store = options.analysisStore ?? new AnalysisStore(databasePath);
+    if (!options.analysisStore) ownedStore = store;
+    await registerFamilyApi(app, { store, apiToken: config.familyApiToken });
+    app.addHook("onClose", async () => ownedStore?.close());
+  }
 
   app.get("/health", async () => ({ status: "ok" }));
   app.get(

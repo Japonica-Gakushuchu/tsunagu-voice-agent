@@ -63,6 +63,11 @@ const environmentSchema = z.object({
   TSUNAGU_OBSERVATION_INGEST_KEY: z.string().min(32).optional(),
   TSUNAGU_FAMILY_ID: z.string().uuid().optional(),
   TSUNAGU_PERSON_ID: z.string().uuid().optional(),
+  DATABASE_PATH: z.string().min(1).default("data/tsunagu.db"),
+  FAMILY_API_TOKEN: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().min(32).optional(),
+  ),
 }).superRefine((value, context) => {
   const observationValues = [
     value.TSUNAGU_OBSERVATION_API_URL,
@@ -104,6 +109,8 @@ export interface VoiceGatewayConfig {
     familyId: string;
     personId: string;
   };
+  databasePath: string;
+  familyApiToken?: string;
 }
 
 export class ConfigurationError extends Error {
@@ -161,6 +168,10 @@ export function loadVoiceGatewayConfig(
     debugSimplePrompt: result.data.DEBUG_SIMPLE_PROMPT === "true",
     debugDisableBargeIn: result.data.DEBUG_DISABLE_BARGE_IN === "true",
     maxCallDurationMs: result.data.MAX_CALL_DURATION_SECONDS * 1_000,
+    databasePath: result.data.DATABASE_PATH,
+    ...(result.data.FAMILY_API_TOKEN
+      ? { familyApiToken: result.data.FAMILY_API_TOKEN }
+      : {}),
     ...(result.data.TSUNAGU_OBSERVATION_API_URL
       && result.data.TSUNAGU_OBSERVATION_INGEST_KEY
       && result.data.TSUNAGU_FAMILY_ID

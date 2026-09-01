@@ -20,5 +20,6 @@ export function createTestConfig(): VoiceGatewayConfig {
     debugSimplePrompt: false,
     debugDisableBargeIn: false,
     maxCallDurationMs: 330_000,
+    databasePath: "data/test.db",
   };
 }

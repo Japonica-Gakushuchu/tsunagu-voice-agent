@@ -3,6 +3,12 @@ dist/
 coverage/
 artifacts/
 tsunagu-mimamori/
+data/
+*.db-shm
+*.db-wal
+analysis-history/
+transcript-analysis-result.json
+fixtures/transcripts/
 
 .env
 .env.*

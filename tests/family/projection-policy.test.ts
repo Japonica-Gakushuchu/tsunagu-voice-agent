@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import {
+  familyProjectionV1Schema,
+  postCallAnalysisV1Schema,
+} from "../../packages/contracts/src/post-call-analysis-v1.js";
+import { createFamilyProjection } from "../../apps/voice-gateway/src/family/projection-policy.js";
+
+const notMentioned = {
+  mention_status: "not_mentioned" as const,
+  assessment: "unknown" as const,
+  observation: null,
+  confidence: null,
+  evidence: [],
+  privacy: {
+    sharing_scope: "record_only" as const,
+    sensitivity: "normal" as const,
+    approval_required: false as const,
+  },
+};
+
+describe("post-call analysis and family projection", () => {
+  it("distinguishes not mentioned from unclear", () => {
+    const unclear = {
+      mention_status: "unclear" as const,
+      assessment: "unknown" as const,
+      observation: "食事の話は出たが、今日の状態か判断できない",
+      confidence: 0.4,
+      evidence: [{ speaker: "user" as const, text: "ご飯はまあまあかな" }],
+      privacy: {
+        sharing_scope: "record_only" as const,
+        sensitivity: "normal" as const,
+        approval_required: false as const,
+      },
+    };
+    expect(postCallAnalysisV1Schema.parse({
+      schema_version: "post_call_analysis.v1",
+      meal: unclear, sleep: notMentioned, outing: notMentioned, mood: notMentioned,
+    }).meal.mention_status).toBe("unclear");
+  });
+
+  it("does not produce normal without approved shareable evidence", () => {
+    const analysis = postCallAnalysisV1Schema.parse({
+      schema_version: "post_call_analysis.v1",
+      meal: notMentioned, sleep: notMentioned, outing: notMentioned, mood: notMentioned,
+    });
+    expect(createFamilyProjection(analysis, new Set())).toEqual({
+      schema_version: "family_projection.v1",
+      overall_status: "insufficient_information",
+      meal_status: "unknown", sleep_status: "unknown",
+      outing_status: "unknown", mood_status: "unknown",
+      ai_insight: null, family_summary: null,
+    });
+  });
+
+  it("produces normal only from an approved no-issue observation", () => {
+    const meal = {
+      mention_status: "mentioned" as const,
+      assessment: "no_issue" as const,
+      observation: "食事は普段どおり取れている",
+      confidence: 0.9,
+      evidence: [{ speaker: "user" as const, text: "今日はいつも通り食べたよ" }],
+      privacy: {
+        sharing_scope: "family_candidate" as const,
+        sensitivity: "normal" as const,
+        approval_required: true as const,
+      },
+    };
+    const analysis = postCallAnalysisV1Schema.parse({
+      schema_version: "post_call_analysis.v1",
+      meal, sleep: notMentioned, outing: notMentioned, mood: notMentioned,
+    });
+    const projection = createFamilyProjection(analysis, new Set(["meal"]));
+    expect(projection.overall_status).toBe("normal");
+    expect(projection.meal_status).toBe("normal");
+    expect(JSON.stringify(projection)).not.toContain("confidence");
+    expect(JSON.stringify(projection)).not.toContain("evidence");
+  });
+
+  it("rejects a normal family result with no normal topic", () => {
+    expect(familyProjectionV1Schema.safeParse({
+      schema_version: "family_projection.v1",
+      overall_status: "normal",
+      meal_status: "unknown", sleep_status: "unknown",
+      outing_status: "unknown", mood_status: "unknown",
+      ai_insight: "問題なし", family_summary: "問題なし",
+    }).success).toBe(false);
+  });
+});
