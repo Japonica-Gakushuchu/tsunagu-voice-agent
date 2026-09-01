@@ -233,13 +233,20 @@ Retention期間は実装前にプロダクト・法務要件を決め、設定�
 
 ### 4.10 Family App Integration
 
-Voice Agentは家族画面やPush通知を直接操作しません。Outboxへ `notification_candidate.v1` のようなversioned eventを書き、家族側が取得・表示・配信・確認完了を担います。
+Voice Agentは家族画面やPush通知を直接操作しません。通話後はTwilioの
+inbound `From` / outbound `To` をallowlist内の人物マップでopaqueな
+`family_id + person_id`へ解決し、その人物を通話セッションから解析まで保持します。
+家族側へはTranscriptと根拠発話を除いた `observation.created.v1` と
+`call.result.v1` をserver間Bearer認証で送ります。家族側は所有関係をDBで
+再検証し、後者から `conversation` と `daily_state` を同一transactionで
+更新します。家族画面は同一origin APIを5秒間隔とfocus復帰時に再取得します。
 
 最低限のイベント:
 
 - `call.completed.v1`
 - `conversation.transcript.ready.v1`（Restricted pipeline）
 - `observation.created.v1`
+- `call.result.v1`（家族共有可能な通話要約とdaily stateのみ）
 - `change_signal.detected.v1`
 - `notification_candidate.created.v1`
 - `consent.required.v1`
@@ -266,7 +273,7 @@ Voice Agentは家族画面やPush通知を直接操作しません。Outboxへ `
 | transcript欠落 | 該当ObservationとBaseline更新をskip |
 | 音声品質不良 | featureを `unavailable` にし、変化として扱わない |
 | 抽出schema不正 | quarantineし、通知候補を作らない |
-| 家族側停止 | Outboxで期限付き再試行。重複通知を防ぐ |
+| 家族側停止 | 送信失敗を安全な集計ログへ残す。同じ通話IDの冪等再送で重複を防ぐ |
 | 同意不明 | 分析・共有を停止し、同意確認イベントのみ生成 |
 | Safety ruleの競合 | より慎重な定型文を選び、人の確認へ戻す |
 

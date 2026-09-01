@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { CallStateMachine } from "./state-machine.js";
+import type { SubjectIdentityV1 } from "../../../../packages/contracts/src/subject-identity-v1.js";
 
 export interface CallSession {
   id: string;
@@ -8,6 +9,7 @@ export interface CallSession {
   startedAt: Date;
   stateMachine: CallStateMachine;
   claimed: boolean;
+  subject?: SubjectIdentityV1;
 }
 
 export class CallSessionRegistry {
@@ -17,21 +19,25 @@ export class CallSessionRegistry {
     return this.#sessions.size;
   }
 
-  createInbound(): CallSession {
-    return this.#create("inbound");
+  createInbound(subject?: SubjectIdentityV1): CallSession {
+    return this.#create("inbound", subject);
   }
 
-  createOutbound(): CallSession {
-    return this.#create("outbound");
+  createOutbound(subject?: SubjectIdentityV1): CallSession {
+    return this.#create("outbound", subject);
   }
 
-  #create(direction: CallSession["direction"]): CallSession {
+  #create(
+    direction: CallSession["direction"],
+    subject?: SubjectIdentityV1,
+  ): CallSession {
     const session: CallSession = {
       id: randomUUID(),
       direction,
       startedAt: new Date(),
       stateMachine: new CallStateMachine(),
       claimed: false,
+      ...(subject ? { subject } : {}),
     };
     this.#sessions.set(session.id, session);
     return session;

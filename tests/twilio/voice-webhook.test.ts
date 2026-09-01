@@ -91,6 +91,38 @@ describe("Twilio voice webhook", () => {
     expect(sessions.size).toBe(1);
   });
 
+  it("attaches the caller-specific family person to the call session", async () => {
+    const config = createTestConfig();
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    config.postCallAnalysisEnabled = true;
+    config.participantIdentities = new Map([["+815000000001", subject]]);
+    const sessions = new CallSessionRegistry();
+    app = await buildVoiceGateway(config, { sessions });
+    const parameters = { From: "+815000000001" };
+    const signature = twilio.getExpectedTwilioSignature(
+      config.twilioAuthToken,
+      `${config.publicBaseUrl}${TWILIO_VOICE_WEBHOOK_PATH}`,
+      parameters,
+    );
+
+    const response = await app.inject({
+      method: "POST",
+      url: TWILIO_VOICE_WEBHOOK_PATH,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-twilio-signature": signature,
+      },
+      payload: new URLSearchParams(parameters).toString(),
+    });
+
+    expect(response.statusCode).toBe(200);
+    const sessionId = response.body.match(/value="([0-9a-f-]{36})"/)?.[1];
+    expect(sessions.claim(sessionId ?? "")?.subject).toEqual(subject);
+  });
+
   it("allows a signed outbound call only when its destination is allowlisted", async () => {
     const config = createTestConfig();
     const sessions = new CallSessionRegistry();

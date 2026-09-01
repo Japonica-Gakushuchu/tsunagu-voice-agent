@@ -43,8 +43,10 @@ const event: ConversationUxMetricsV1 = {
 const config = {
   apiUrl: "https://family.example.test/api/internal/observations",
   ingestKey: "x".repeat(32),
-  familyId: "00000000-0000-4000-8000-000000000010",
-  personId: "00000000-0000-4000-8000-000000000011",
+  defaultIdentity: {
+    family_id: "00000000-0000-4000-8000-000000000010",
+    person_id: "00000000-0000-4000-8000-000000000011",
+  },
 };
 
 describe("ObservationHandoff", () => {
@@ -60,8 +62,12 @@ describe("ObservationHandoff", () => {
     expect(requests).toHaveLength(2);
     const bodies = requests.map((request) => JSON.parse(String(request.init?.body)));
     expect(bodies.map((body) => body.category).sort()).toEqual(["meal", "outing"]);
-    expect(bodies.every((body) => body.family_id === config.familyId)).toBe(true);
-    expect(bodies.every((body) => body.person_id === config.personId)).toBe(true);
+    expect(bodies.every(
+      (body) => body.family_id === config.defaultIdentity.family_id,
+    )).toBe(true);
+    expect(bodies.every(
+      (body) => body.person_id === config.defaultIdentity.person_id,
+    )).toBe(true);
     expect(bodies.every((body) => body.source === "self_reported")).toBe(true);
     expect(bodies.every((body) => !("transcript" in body))).toBe(true);
     expect(JSON.stringify(bodies)).not.toContain("recent_events");
@@ -133,5 +139,61 @@ describe("ObservationHandoff", () => {
     });
 
     await expect(handoff.send(event)).rejects.toEqual(new ObservationHandoffError());
+  });
+
+  it("sends a caller-scoped call result for immediate family home updates", async () => {
+    const requests: { url: string; init: RequestInit | undefined }[] = [];
+    const handoff = new ObservationHandoff(config, {
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        requests.push({ url: String(url), init });
+        return new Response(null, { status: 201 });
+      }),
+    });
+    const analysis = createAnalysisFixture();
+    analysis.status = "attention";
+    analysis.dailyState.meal = {
+      status: "reported_state",
+      summary: "昼食を食べたとの申告がありました",
+      evidence: [{ speaker: "user", text: "保存しない元発話" }],
+      conflictingEvidence: false,
+    };
+    analysis.dailyState.activity = {
+      status: "reported_change",
+      summary: "今日は外出せず家で過ごしたとのこと",
+      evidence: [{ speaker: "user", text: "保存しない別の元発話" }],
+      conflictingEvidence: false,
+    };
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000020",
+      person_id: "00000000-0000-4000-8000-000000000021",
+    };
+
+    await expect(handoff.sendCallResult({
+      callSessionId: event.data.call_session_id,
+      startedAt: "2026-09-01T02:55:00.000Z",
+      endedAt: event.occurred_at,
+      analysis,
+      subject,
+    })).resolves.toBeUndefined();
+
+    expect(new URL(requests[0]?.url ?? "").pathname).toBe(
+      "/api/internal/call-results",
+    );
+    const body = JSON.parse(String(requests[0]?.init?.body));
+    expect(body).toMatchObject({
+      event_version: "call.result.v1",
+      conversation_id: event.data.call_session_id,
+      family_id: subject.family_id,
+      person_id: subject.person_id,
+      overall_status: "attention",
+      daily_state: {
+        meal: "昼食を食べたとの申告がありました",
+        activity: "今日は外出せず家で過ごしたとのこと",
+        sleep: null,
+      },
+    });
+    expect(JSON.stringify(body)).not.toContain("保存しない元発話");
+    expect(JSON.stringify(body)).not.toContain("evidence");
+    expect(JSON.stringify(body)).not.toContain("transcript");
   });
 });

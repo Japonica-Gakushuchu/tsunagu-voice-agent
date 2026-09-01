@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CallCompletedV1 } from "../../packages/contracts/src/call-completed-v1.js";
 import type { ConversationTranscriptReadyV1 } from "../../packages/contracts/src/conversation-transcript-ready-v1.js";
 import type { ConversationUxMetricsV1 } from "../../packages/contracts/src/conversation-ux-metrics-v1.js";
+import type { SubjectIdentityV1 } from "../../packages/contracts/src/subject-identity-v1.js";
 import { CallSessionRegistry } from "../../apps/voice-gateway/src/call/session-registry.js";
 import { TwilioOpenAiBridge, type MediaSocket } from "../../apps/voice-gateway/src/media/twilio-openai-bridge.js";
 import type { SafeLogger } from "../../apps/voice-gateway/src/observability/safe-logger.js";
@@ -74,8 +75,11 @@ const debugDefaults = {
   debugSimplePrompt: false,
 } as const;
 
-function createStartedSession(sessions: CallSessionRegistry) {
-  const session = sessions.createInbound();
+function createStartedSession(
+  sessions: CallSessionRegistry,
+  subject?: SubjectIdentityV1,
+) {
+  const session = sessions.createInbound(subject);
   session.stateMachine.transition("validate_webhook");
   session.stateMachine.transition("request_stream");
   return session;
@@ -562,7 +566,11 @@ describe("TwilioOpenAiBridge", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-29T00:00:00.000Z"));
     const sessions = new CallSessionRegistry();
-    const session = createStartedSession(sessions);
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    const session = createStartedSession(sessions, subject);
     const provider = new FakeProvider();
     const socket = new FakeSocket();
     const transcriptEvents: ConversationTranscriptReadyV1[] = [];
@@ -607,6 +615,7 @@ describe("TwilioOpenAiBridge", () => {
     expect(transcriptEvents).toHaveLength(1);
     expect(transcriptEvents[0]?.data).toMatchObject({
       call_session_id: session.id,
+      subject,
       preset: "C_EMPATHETIC",
       completion_reason: "remote_hangup",
       metrics: {
@@ -632,6 +641,7 @@ describe("TwilioOpenAiBridge", () => {
     expect(uxMetricsEvents).toHaveLength(1);
     expect(uxMetricsEvents[0]?.data).toMatchObject({
       call_session_id: session.id,
+      subject,
       preset: "C_EMPATHETIC",
       user_turns: 1,
       assistant_turns: 1,

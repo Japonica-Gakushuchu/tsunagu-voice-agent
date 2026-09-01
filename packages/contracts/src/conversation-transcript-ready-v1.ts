@@ -4,6 +4,10 @@ import { z } from "zod";
 
 import { conversationPresetNameSchema } from "../../conversation/src/tsunagu-conversation.js";
 import { callCompletedV1Schema } from "./call-completed-v1.js";
+import {
+  subjectIdentityV1Schema,
+  type SubjectIdentityV1,
+} from "./subject-identity-v1.js";
 
 const transcriptSegmentSchema = z
   .object({
@@ -29,6 +33,7 @@ export const conversationTranscriptReadyV1Schema = z
     data: z
       .object({
         call_session_id: z.string().uuid(),
+        subject: subjectIdentityV1Schema.optional(),
         preset: conversationPresetNameSchema,
         started_at: z.string().datetime({ offset: true }),
         ended_at: z.string().datetime({ offset: true }),
@@ -66,6 +71,7 @@ export interface CreateConversationTranscriptReadyV1Input {
   transcript: ConversationTranscriptReadyV1["data"]["transcript"];
   responseStartLatenciesMs: readonly number[];
   interruptions: number;
+  subject?: SubjectIdentityV1;
 }
 
 export function createConversationTranscriptReadyV1(
@@ -98,6 +104,7 @@ export function createConversationTranscriptReadyV1(
     occurred_at: input.endedAt.toISOString(),
     data: {
       call_session_id: input.callSessionId,
+      ...(input.subject ? { subject: input.subject } : {}),
       preset: input.preset,
       started_at: input.startedAt.toISOString(),
       ended_at: input.endedAt.toISOString(),

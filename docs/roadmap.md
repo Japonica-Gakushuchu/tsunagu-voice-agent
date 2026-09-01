@@ -218,6 +218,15 @@ allowlist限定・明示確認必須のone-shot手動テストhelperだけを、
 - 家族の「確認済み・問題なし・要対応」が評価へ戻る
 - 緊急通報を自動実行しないことがテストで保証される
 
+### Implemented foundation (2026-09-01)
+
+- Twilio参加者番号から `family_id + person_id` を解決し、通話全体で保持
+- `call.result.v1` を家族側へ送信し、`conversation` / `daily_state` を冪等更新
+- 家族側Homeが5秒間隔とfocus復帰時に最新通話を再取得
+- Transcriptと根拠発話を家族側取り込みAPIで拒否
+
+通知配信・acknowledgementと失敗時の永続Outbox再試行は引き続きPhase 6の残作業です。
+
 ## Phase 7 — Controlled Pilot
 
 **Goal:** 実家庭で価値、安全性、継続利用の成立を確かめる。

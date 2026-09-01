@@ -72,8 +72,14 @@ describe("Voice Gateway conversation configuration", () => {
 
     expect(config.observationHandoff).toMatchObject({
       apiUrl: "https://family.example.test/api/internal/observations",
-      familyId: "00000000-0000-4000-8000-000000000010",
-      personId: "00000000-0000-4000-8000-000000000011",
+      defaultIdentity: {
+        family_id: "00000000-0000-4000-8000-000000000010",
+        person_id: "00000000-0000-4000-8000-000000000011",
+      },
+    });
+    expect(config.participantIdentities.get("+815000000001")).toEqual({
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
     });
   });
 
@@ -107,5 +113,51 @@ describe("Voice Gateway conversation configuration", () => {
     })).toThrowError(
       new ConfigurationError(["TSUNAGU_POST_CALL_ANALYSIS_ENABLED"]),
     );
+  });
+
+  it("maps each allowlisted phone number to its own family person", () => {
+    const secondPhoneNumber = "+815000000002";
+    const config = loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TWILIO_ALLOWED_PHONE_NUMBERS:
+        `${requiredEnvironment.TWILIO_ALLOWED_PHONE_NUMBERS},${secondPhoneNumber}`,
+      TSUNAGU_OBSERVATION_API_URL:
+        "https://family.example.test/api/internal/observations",
+      TSUNAGU_OBSERVATION_INGEST_KEY: "x".repeat(32),
+      TSUNAGU_PARTICIPANT_MAP_JSON: JSON.stringify({
+        "+815000000001": {
+          family_id: "00000000-0000-4000-8000-000000000010",
+          person_id: "00000000-0000-4000-8000-000000000011",
+        },
+        [secondPhoneNumber]: {
+          family_id: "00000000-0000-4000-8000-000000000020",
+          person_id: "00000000-0000-4000-8000-000000000021",
+        },
+      }),
+      TSUNAGU_POST_CALL_ANALYSIS_ENABLED: "true",
+    });
+
+    expect(config.participantIdentities.get(secondPhoneNumber)).toEqual({
+      family_id: "00000000-0000-4000-8000-000000000020",
+      person_id: "00000000-0000-4000-8000-000000000021",
+    });
+    expect(config.observationHandoff?.defaultIdentity).toBeUndefined();
+  });
+
+  it("rejects post-call analysis when an allowlisted number has no identity", () => {
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TWILIO_ALLOWED_PHONE_NUMBERS: "+815000000001,+815000000002",
+      TSUNAGU_OBSERVATION_API_URL:
+        "https://family.example.test/api/internal/observations",
+      TSUNAGU_OBSERVATION_INGEST_KEY: "x".repeat(32),
+      TSUNAGU_PARTICIPANT_MAP_JSON: JSON.stringify({
+        "+815000000001": {
+          family_id: "00000000-0000-4000-8000-000000000010",
+          person_id: "00000000-0000-4000-8000-000000000011",
+        },
+      }),
+      TSUNAGU_POST_CALL_ANALYSIS_ENABLED: "true",
+    })).toThrowError(new ConfigurationError(["TSUNAGU_PARTICIPANT_MAP_JSON"]));
   });
 });

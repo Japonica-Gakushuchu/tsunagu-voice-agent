@@ -10,6 +10,10 @@ describe("conversation.ux.metrics.v1", () => {
   it("computes response, question, turn, and goal coverage metrics without transcript text", () => {
     const transcriptEvent = createConversationTranscriptReadyV1({
       callSessionId: "b2d7d940-4fa8-4fc5-8f3c-84957a14f3d4",
+      subject: {
+        family_id: "00000000-0000-4000-8000-000000000010",
+        person_id: "00000000-0000-4000-8000-000000000011",
+      },
       preset: "A_STANDARD",
       startedAt: new Date("2026-08-29T00:00:00.000Z"),
       endedAt: new Date("2026-08-29T00:04:00.000Z"),
@@ -52,6 +56,7 @@ describe("conversation.ux.metrics.v1", () => {
 
     expect(conversationUxMetricsV1Schema.parse(event)).toEqual(event);
     expect(event.data).toMatchObject({
+      subject: transcriptEvent.data.subject,
       source_transcript_event_id: transcriptEvent.event_id,
       preset: "A_STANDARD",
       user_turns: 1,

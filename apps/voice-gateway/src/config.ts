@@ -7,6 +7,7 @@ import {
   type ConversationPresetName,
   type MockMemory,
 } from "../../../packages/conversation/src/tsunagu-conversation.js";
+import type { SubjectIdentityV1 } from "../../../packages/contracts/src/subject-identity-v1.js";
 
 const e164PhoneNumber = z.string().regex(/^\+[1-9]\d{7,14}$/);
 
@@ -64,6 +65,10 @@ const environmentSchema = z.object({
   TSUNAGU_OBSERVATION_INGEST_KEY: z.string().min(32).optional(),
   TSUNAGU_FAMILY_ID: z.string().uuid().optional(),
   TSUNAGU_PERSON_ID: z.string().uuid().optional(),
+  TSUNAGU_PARTICIPANT_MAP_JSON: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().min(1).optional(),
+  ),
   TSUNAGU_POST_CALL_ANALYSIS_ENABLED: z
     .enum(["true", "false"])
     .default("false"),
@@ -73,28 +78,47 @@ const environmentSchema = z.object({
     z.string().min(32).optional(),
   ),
 }).superRefine((value, context) => {
-  const observationValues = [
+  const destinationValues = [
     value.TSUNAGU_OBSERVATION_API_URL,
     value.TSUNAGU_OBSERVATION_INGEST_KEY,
-    value.TSUNAGU_FAMILY_ID,
-    value.TSUNAGU_PERSON_ID,
   ];
-  const configuredCount = observationValues.filter(Boolean).length;
-  if (configuredCount !== 0 && configuredCount !== observationValues.length) {
+  const destinationCount = destinationValues.filter(Boolean).length;
+  if (destinationCount !== 0 && destinationCount !== destinationValues.length) {
     context.addIssue({
       code: "custom",
       path: ["TSUNAGU_OBSERVATION_API_URL"],
-      message: "all Observation handoff variables must be configured together",
+      message: "the Observation URL and ingest key must be configured together",
+    });
+  }
+  const legacyIdentityValues = [
+    value.TSUNAGU_FAMILY_ID,
+    value.TSUNAGU_PERSON_ID,
+  ];
+  const legacyIdentityCount = legacyIdentityValues.filter(Boolean).length;
+  if (
+    legacyIdentityCount !== 0
+    && legacyIdentityCount !== legacyIdentityValues.length
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["TSUNAGU_FAMILY_ID"],
+      message: "the legacy family and person IDs must be configured together",
     });
   }
   if (
     value.TSUNAGU_POST_CALL_ANALYSIS_ENABLED === "true"
-    && configuredCount !== observationValues.length
+    && (
+      destinationCount !== destinationValues.length
+      || (
+        legacyIdentityCount !== legacyIdentityValues.length
+        && !value.TSUNAGU_PARTICIPANT_MAP_JSON
+      )
+    )
   ) {
     context.addIssue({
       code: "custom",
       path: ["TSUNAGU_POST_CALL_ANALYSIS_ENABLED"],
-      message: "post-call analysis requires the Observation handoff configuration",
+      message: "post-call analysis requires a destination and participant identity configuration",
     });
   }
 });
@@ -105,6 +129,7 @@ export interface VoiceGatewayConfig {
   publicBaseUrl: string;
   twilioAuthToken: string;
   allowedPhoneNumbers: ReadonlySet<string>;
+  participantIdentities: ReadonlyMap<string, SubjectIdentityV1>;
   openAiApiKey: string;
   openAiRealtimeModel: string;
   openAiRealtimeVoice: string;
@@ -122,8 +147,7 @@ export interface VoiceGatewayConfig {
   observationHandoff?: {
     apiUrl: string;
     ingestKey: string;
-    familyId: string;
-    personId: string;
+    defaultIdentity?: SubjectIdentityV1;
   };
   databasePath: string;
   familyApiToken?: string;
@@ -164,12 +188,57 @@ export function loadVoiceGatewayConfig(
     throw new ConfigurationError(["TSUNAGU_MOCK_MEMORY_JSON"]);
   }
 
+  const defaultIdentity = result.data.TSUNAGU_FAMILY_ID
+    && result.data.TSUNAGU_PERSON_ID
+    ? {
+        family_id: result.data.TSUNAGU_FAMILY_ID,
+        person_id: result.data.TSUNAGU_PERSON_ID,
+      }
+    : undefined;
+  const participantIdentities = new Map<string, SubjectIdentityV1>();
+  if (defaultIdentity) {
+    for (const phoneNumber of allowedPhoneNumbers) {
+      participantIdentities.set(phoneNumber, defaultIdentity);
+    }
+  }
+  if (result.data.TSUNAGU_PARTICIPANT_MAP_JSON) {
+    const participantIdentitySchema = z.object({
+      family_id: z.string().uuid(),
+      person_id: z.string().uuid(),
+    }).strict();
+    try {
+      const parsed = z.record(z.string(), participantIdentitySchema).parse(
+        JSON.parse(result.data.TSUNAGU_PARTICIPANT_MAP_JSON),
+      );
+      for (const [phoneNumber, identity] of Object.entries(parsed)) {
+        if (
+          !e164PhoneNumber.safeParse(phoneNumber).success
+          || !allowedPhoneNumbers.has(phoneNumber)
+        ) {
+          throw new Error("participant mapping is outside the allowlist");
+        }
+        participantIdentities.set(phoneNumber, identity);
+      }
+    } catch {
+      throw new ConfigurationError(["TSUNAGU_PARTICIPANT_MAP_JSON"]);
+    }
+  }
+  if (
+    result.data.TSUNAGU_POST_CALL_ANALYSIS_ENABLED === "true"
+    && [...allowedPhoneNumbers].some(
+      (phoneNumber) => !participantIdentities.has(phoneNumber),
+    )
+  ) {
+    throw new ConfigurationError(["TSUNAGU_PARTICIPANT_MAP_JSON"]);
+  }
+
   return {
     host: result.data.HOST,
     port: result.data.PORT,
     publicBaseUrl: result.data.PUBLIC_BASE_URL.replace(/\/$/, ""),
     twilioAuthToken: result.data.TWILIO_AUTH_TOKEN,
     allowedPhoneNumbers,
+    participantIdentities,
     openAiApiKey: result.data.OPENAI_API_KEY,
     openAiRealtimeModel: result.data.OPENAI_REALTIME_MODEL,
     openAiRealtimeVoice: result.data.OPENAI_REALTIME_VOICE,
@@ -193,14 +262,11 @@ export function loadVoiceGatewayConfig(
       : {}),
     ...(result.data.TSUNAGU_OBSERVATION_API_URL
       && result.data.TSUNAGU_OBSERVATION_INGEST_KEY
-      && result.data.TSUNAGU_FAMILY_ID
-      && result.data.TSUNAGU_PERSON_ID
       ? {
           observationHandoff: {
             apiUrl: result.data.TSUNAGU_OBSERVATION_API_URL,
             ingestKey: result.data.TSUNAGU_OBSERVATION_INGEST_KEY,
-            familyId: result.data.TSUNAGU_FAMILY_ID,
-            personId: result.data.TSUNAGU_PERSON_ID,
+            ...(defaultIdentity ? { defaultIdentity } : {}),
           },
         }
       : {}),

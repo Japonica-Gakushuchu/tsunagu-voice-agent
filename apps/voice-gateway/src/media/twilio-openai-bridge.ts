@@ -953,6 +953,7 @@ export class TwilioOpenAiBridge {
     });
     const transcriptEvent = createConversationTranscriptReadyV1({
       callSessionId: session.id,
+      ...(session.subject ? { subject: session.subject } : {}),
       preset: this.#dependencies.conversationPresetName,
       startedAt: session.startedAt,
       endedAt,

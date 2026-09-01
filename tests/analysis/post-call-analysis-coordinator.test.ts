@@ -13,6 +13,10 @@ const event: ConversationTranscriptReadyV1 = {
   occurred_at: "2026-09-01T06:00:00.000Z",
   data: {
     call_session_id: "00000000-0000-4000-8000-000000000202",
+    subject: {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    },
     preset: "A_STANDARD",
     started_at: "2026-09-01T05:59:00.000Z",
     ended_at: "2026-09-01T06:00:00.000Z",
@@ -35,8 +39,6 @@ const event: ConversationTranscriptReadyV1 = {
 const config = {
   apiKey: "test-openai-key",
   model: "test-analysis-model",
-  familyId: "00000000-0000-4000-8000-000000000010",
-  personId: "00000000-0000-4000-8000-000000000011",
 };
 
 describe("PostCallAnalysisCoordinator", () => {
@@ -63,10 +65,11 @@ describe("PostCallAnalysisCoordinator", () => {
       save: (input: unknown) => saves.push(input),
     };
     const sendAnalysis = vi.fn(async () => 1);
+    const sendCallResult = vi.fn(async () => undefined);
     const analyze = vi.fn(async () => analysis);
     const coordinator = new PostCallAnalysisCoordinator(config, {
       store,
-      publisher: { sendAnalysis },
+      publisher: { sendAnalysis, sendCallResult },
       analyze,
     });
 
@@ -75,8 +78,8 @@ describe("PostCallAnalysisCoordinator", () => {
       observationCount: 1,
     });
     expect(registrations).toEqual([{
-      familyId: config.familyId,
-      personId: config.personId,
+      familyId: event.data.subject?.family_id,
+      personId: event.data.subject?.person_id,
       role: "senior",
     }]);
     expect(analyze).toHaveBeenCalledWith(
@@ -92,6 +95,14 @@ describe("PostCallAnalysisCoordinator", () => {
       callSessionId: event.data.call_session_id,
       occurredAt: event.occurred_at,
       analysis,
+      subject: event.data.subject,
+    });
+    expect(sendCallResult).toHaveBeenCalledWith({
+      callSessionId: event.data.call_session_id,
+      startedAt: event.data.started_at,
+      endedAt: event.data.ended_at,
+      analysis,
+      subject: event.data.subject,
     });
   });
 
@@ -103,10 +114,11 @@ describe("PostCallAnalysisCoordinator", () => {
       save: vi.fn(),
     };
     const sendAnalysis = vi.fn(async () => 0);
+    const sendCallResult = vi.fn(async () => undefined);
     const analyze = vi.fn(async () => createAnalysisFixture());
     const coordinator = new PostCallAnalysisCoordinator(config, {
       store,
-      publisher: { sendAnalysis },
+      publisher: { sendAnalysis, sendCallResult },
       analyze,
     });
     const assistantOnly: ConversationTranscriptReadyV1 = {
@@ -124,5 +136,6 @@ describe("PostCallAnalysisCoordinator", () => {
     expect(analyze).not.toHaveBeenCalled();
     expect(store.save).not.toHaveBeenCalled();
     expect(sendAnalysis).not.toHaveBeenCalled();
+    expect(sendCallResult).not.toHaveBeenCalled();
   });
 });

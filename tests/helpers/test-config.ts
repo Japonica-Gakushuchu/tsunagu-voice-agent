@@ -8,6 +8,7 @@ export function createTestConfig(): VoiceGatewayConfig {
     publicBaseUrl: "https://voice.example.test",
     twilioAuthToken: "test-token-never-used-outside-tests",
     allowedPhoneNumbers: new Set(["+815000000001"]),
+    participantIdentities: new Map(),
     openAiApiKey: "test-openai-key",
     openAiRealtimeModel: "gpt-realtime-test",
     openAiRealtimeVoice: "marin",

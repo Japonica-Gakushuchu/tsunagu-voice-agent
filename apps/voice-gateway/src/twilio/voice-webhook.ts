@@ -51,11 +51,17 @@ export async function registerTwilioVoiceWebhook(
     if (!allowlist.allows(participantNumber)) {
       return reply.code(403).type("text/plain").send("Forbidden");
     }
+    const subject = participantNumber === undefined
+      ? undefined
+      : input.config.participantIdentities.get(participantNumber);
+    if (input.config.postCallAnalysisEnabled && subject === undefined) {
+      return reply.code(403).type("text/plain").send("Forbidden");
+    }
 
     const session =
       direction === "outbound"
-        ? input.sessions.createOutbound()
-        : input.sessions.createInbound();
+        ? input.sessions.createOutbound(subject)
+        : input.sessions.createInbound(subject);
     session.stateMachine.transition("validate_webhook");
     session.stateMachine.transition("request_stream");
 

@@ -8,6 +8,7 @@ import {
 } from "../../conversation/src/conversation-goals.js";
 import { conversationPresetNameSchema } from "../../conversation/src/tsunagu-conversation.js";
 import type { ConversationTranscriptReadyV1 } from "./conversation-transcript-ready-v1.js";
+import { subjectIdentityV1Schema } from "./subject-identity-v1.js";
 
 const responseLengthMetricsSchema = z
   .object({
@@ -47,6 +48,7 @@ export const conversationUxMetricsV1Schema = z
     data: z
       .object({
         call_session_id: z.string().uuid(),
+        subject: subjectIdentityV1Schema.optional(),
         source_transcript_event_id: z.string().uuid(),
         preset: conversationPresetNameSchema,
         user_turns: z.number().int().nonnegative(),
@@ -110,6 +112,9 @@ export function createConversationUxMetricsV1(
     occurred_at: transcriptEvent.occurred_at,
     data: {
       call_session_id: transcriptEvent.data.call_session_id,
+      ...(transcriptEvent.data.subject
+        ? { subject: transcriptEvent.data.subject }
+        : {}),
       source_transcript_event_id: transcriptEvent.event_id,
       preset: transcriptEvent.data.preset,
       user_turns: transcriptEvent.data.metrics.user_turns,

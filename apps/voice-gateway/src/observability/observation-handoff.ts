@@ -1,6 +1,7 @@
 import type { ConversationUxMetricsV1 } from "../../../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import type { ConversationGoalCoverage } from "../../../../packages/conversation/src/conversation-goals.js";
 import type { TranscriptAnalysis } from "../analysis/analysis-schema.js";
+import type { SubjectIdentityV1 } from "../../../../packages/contracts/src/subject-identity-v1.js";
 
 const REQUEST_TIMEOUT_MS = 5_000;
 
@@ -51,8 +52,7 @@ type PublishableObservation = {
 export type ObservationHandoffConfig = {
   apiUrl: string;
   ingestKey: string;
-  familyId: string;
-  personId: string;
+  defaultIdentity?: SubjectIdentityV1;
 };
 
 export class ObservationHandoffError extends Error {
@@ -75,6 +75,7 @@ export class ObservationHandoff {
   }
 
   async send(event: ConversationUxMetricsV1): Promise<number> {
+    const subject = this.#subject(event.data.subject);
     const observations = OBSERVATION_MAPPINGS.filter(
       (mapping) => event.data.goal_coverage[mapping.goal],
     ).map((mapping) => ({
@@ -84,7 +85,7 @@ export class ObservationHandoff {
       observedAt: event.occurred_at,
     }));
 
-    await this.#publish(observations);
+    await this.#publish(subject, observations);
     return observations.length;
   }
 
@@ -92,7 +93,9 @@ export class ObservationHandoff {
     callSessionId: string;
     occurredAt: string;
     analysis: TranscriptAnalysis;
+    subject?: SubjectIdentityV1;
   }): Promise<number> {
+    const subject = this.#subject(input.subject);
     const observations = ANALYSIS_MAPPINGS.flatMap((mapping) => {
       const item = input.analysis.dailyState[mapping.key];
       if (item.status === "unknown" || item.summary === null) return [];
@@ -104,11 +107,79 @@ export class ObservationHandoff {
       }];
     });
 
-    await this.#publish(observations);
+    await this.#publish(subject, observations);
     return observations.length;
   }
 
-  async #publish(observations: readonly PublishableObservation[]): Promise<void> {
+  async sendCallResult(input: {
+    callSessionId: string;
+    startedAt: string;
+    endedAt: string;
+    analysis: TranscriptAnalysis;
+    subject?: SubjectIdentityV1;
+  }): Promise<void> {
+    const subject = this.#subject(input.subject);
+    const dailyState = {
+      meal: this.#summary(input.analysis, "meal"),
+      sleep: this.#summary(input.analysis, "sleep"),
+      outing: this.#summary(input.analysis, "outing"),
+      mood: this.#summary(input.analysis, "mood"),
+      activity: this.#summary(input.analysis, "activity"),
+      physical_condition: this.#summary(input.analysis, "physicalCondition"),
+    };
+    const summaries = Object.values(dailyState).filter(
+      (summary): summary is string => summary !== null,
+    );
+    const familySummary = this.#truncate(
+      summaries.length > 0
+        ? summaries.join("。")
+        : "会話から共有可能な近況は確認できませんでした。",
+      2_000,
+    );
+    const aiInsight = input.analysis.status === "review_required"
+      ? "家族による確認をおすすめする内容があります。"
+      : input.analysis.status === "attention"
+        ? `少し気になる内容があります。${familySummary}`
+        : `確認できた範囲では普段通りの様子です。${familySummary}`;
+    const callResultUrl = new URL(this.#config.apiUrl);
+    callResultUrl.pathname = "/api/internal/call-results";
+
+    let response: Response;
+    try {
+      response = await this.#fetch(callResultUrl, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${this.#config.ingestKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          event_version: "call.result.v1",
+          conversation_id: input.callSessionId,
+          family_id: subject.family_id,
+          person_id: subject.person_id,
+          started_at: input.startedAt,
+          ended_at: input.endedAt,
+          summary: familySummary,
+          overall_status: input.analysis.status === "review_required"
+            ? "review"
+            : input.analysis.status,
+          daily_state: dailyState,
+          ai_insight: this.#truncate(aiInsight, 2_000),
+          family_summary: familySummary,
+        }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch {
+      throw new ObservationHandoffError();
+    }
+    if (!response.ok) throw new ObservationHandoffError();
+  }
+
+  async #publish(
+    subject: SubjectIdentityV1,
+    observations: readonly PublishableObservation[],
+  ): Promise<void> {
     await Promise.all(observations.map(async (observation) => {
       let response: Response;
       try {
@@ -122,8 +193,8 @@ export class ObservationHandoff {
           body: JSON.stringify({
             event_id: observation.eventId,
             event_version: "observation.created.v1",
-            family_id: this.#config.familyId,
-            person_id: this.#config.personId,
+            family_id: subject.family_id,
+            person_id: subject.person_id,
             category: observation.category,
             source: "self_reported",
             summary: observation.summary,
@@ -136,5 +207,25 @@ export class ObservationHandoff {
       }
       if (!response.ok) throw new ObservationHandoffError();
     }));
+  }
+
+  #subject(subject: SubjectIdentityV1 | undefined): SubjectIdentityV1 {
+    const resolved = subject ?? this.#config.defaultIdentity;
+    if (!resolved) throw new ObservationHandoffError();
+    return resolved;
+  }
+
+  #summary(
+    analysis: TranscriptAnalysis,
+    key: "meal" | "sleep" | "outing" | "mood" | "activity" | "physicalCondition",
+  ): string | null {
+    const item = analysis.dailyState[key];
+    return item.status === "unknown" || item.summary === null
+      ? null
+      : this.#truncate(item.summary, 500);
+  }
+
+  #truncate(value: string, maximumCharacters: number): string {
+    return [...value].slice(0, maximumCharacters).join("");
   }
 }

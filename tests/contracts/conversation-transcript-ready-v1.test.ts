@@ -9,6 +9,10 @@ describe("conversation.transcript.ready.v1", () => {
   it("creates a strict restricted-pipeline event without provider identifiers", () => {
     const event = createConversationTranscriptReadyV1({
       callSessionId: "b2d7d940-4fa8-4fc5-8f3c-84957a14f3d4",
+      subject: {
+        family_id: "00000000-0000-4000-8000-000000000010",
+        person_id: "00000000-0000-4000-8000-000000000011",
+      },
       preset: "A_STANDARD",
       startedAt: new Date("2026-08-29T00:00:00.000Z"),
       endedAt: new Date("2026-08-29T00:04:00.000Z"),
@@ -38,6 +42,9 @@ describe("conversation.transcript.ready.v1", () => {
       response_start_latency: { sample_count: 2, average_ms: 400 },
       interruptions: 1,
     });
+    expect(event.data.subject?.person_id).toBe(
+      "00000000-0000-4000-8000-000000000011",
+    );
     const serialized = JSON.stringify(event);
     expect(serialized).not.toContain("phone_number");
     expect(serialized).not.toContain("twilio");

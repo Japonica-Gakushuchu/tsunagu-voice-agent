@@ -3,7 +3,7 @@
 会話から家族アプリまでのデータフローは次のとおりです。
 
 ```text
-conversation + transcript
+conversation + transcript + caller identity
   -> transcript analysis JSON
   -> daily_state / baseline / memory
   -> family_notifications (Outbox)
@@ -17,10 +17,10 @@ conversation + transcript
 conversation.transcript.ready.v1
   -> Transcript Analysis Prompt + Safety Rules
   -> local SQLite audit/history
-  -> structured Observation API
-  -> Supabase public_trends
+  -> structured Observation API + call-result API
+  -> Supabase observation / conversation / daily_state
   -> GET /api/family/home
-  -> Family app
+  -> Family app（5秒以内に自動再取得）
 ```
 
 次の全項目を設定するとこの経路が有効になります。無効時は従来のGoal coverage由来Observationを使用します。
@@ -32,6 +32,18 @@ TSUNAGU_OBSERVATION_INGEST_KEY=<server-to-server key>
 TSUNAGU_FAMILY_ID=<family UUID>
 TSUNAGU_PERSON_ID=<person UUID>
 ```
+
+複数の電話番号を扱う場合は固定IDの代わりに、allowlist内の番号を人物へ
+対応付けます。Twilio webhookのinbound `From` / outbound `To` からこの対応を
+解決し、通話セッション、解析、家族アプリ送信まで同じ人物IDを保持します。
+
+```env
+TSUNAGU_PARTICIPANT_MAP_JSON={"+815000000001":{"family_id":"<family UUID>","person_id":"<person UUID>"}}
+```
+
+解析後は証拠発話やTranscriptを除いた `call.result.v1` を
+`POST /api/internal/call-results` へ送り、家族側が `conversation` と
+`daily_state` を1 transactionで冪等更新します。
 
 ## DB構成
 

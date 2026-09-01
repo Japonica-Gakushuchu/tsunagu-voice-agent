@@ -3,6 +3,7 @@ import type { TranscriptAnalysis } from "./analysis-schema.js";
 import type { AnalysisStore } from "./analysis-store.js";
 import { analyzeTranscript } from "./transcript-analyzer.js";
 import type { ObservationHandoff } from "../observability/observation-handoff.js";
+import type { SubjectIdentityV1 } from "../../../../packages/contracts/src/subject-identity-v1.js";
 
 type AnalysisStorePort = Pick<
   AnalysisStore,
@@ -22,7 +23,10 @@ type AnalyzeTranscript = (
   },
 ) => Promise<TranscriptAnalysis>;
 
-type ObservationPublisher = Pick<ObservationHandoff, "sendAnalysis">;
+type ObservationPublisher = Pick<
+  ObservationHandoff,
+  "sendAnalysis" | "sendCallResult"
+>;
 
 export type PostCallAnalysisResult = {
   status: TranscriptAnalysis["status"] | "skipped";
@@ -40,8 +44,7 @@ export function formatTranscriptForAnalysis(
 export class PostCallAnalysisCoordinator {
   readonly #apiKey: string;
   readonly #model: string;
-  readonly #familyId: string;
-  readonly #personId: string;
+  readonly #defaultIdentity: SubjectIdentityV1 | undefined;
   readonly #store: AnalysisStorePort;
   readonly #publisher: ObservationPublisher;
   readonly #analyze: AnalyzeTranscript;
@@ -50,8 +53,7 @@ export class PostCallAnalysisCoordinator {
     config: {
       apiKey: string;
       model: string;
-      familyId: string;
-      personId: string;
+      defaultIdentity?: SubjectIdentityV1;
     },
     dependencies: {
       store: AnalysisStorePort;
@@ -61,32 +63,33 @@ export class PostCallAnalysisCoordinator {
   ) {
     this.#apiKey = config.apiKey;
     this.#model = config.model;
-    this.#familyId = config.familyId;
-    this.#personId = config.personId;
+    this.#defaultIdentity = config.defaultIdentity;
     this.#store = dependencies.store;
     this.#publisher = dependencies.publisher;
     this.#analyze = dependencies.analyze ?? analyzeTranscript;
-    this.#store.registerFamilyMember({
-      familyId: this.#familyId,
-      personId: this.#personId,
-      role: "senior",
-    });
   }
 
   async handle(event: ConversationTranscriptReadyV1): Promise<PostCallAnalysisResult> {
     if (!event.data.transcript.some((segment) => segment.speaker === "user")) {
       return { status: "skipped", observationCount: 0 };
     }
+    const subject = event.data.subject ?? this.#defaultIdentity;
+    if (!subject) throw new Error("Post-call analysis subject is missing");
+    this.#store.registerFamilyMember({
+      familyId: subject.family_id,
+      personId: subject.person_id,
+      role: "senior",
+    });
 
     const transcript = formatTranscriptForAnalysis(event);
     const previous = this.#store.findLatest(
-      this.#familyId,
-      this.#personId,
+      subject.family_id,
+      subject.person_id,
       event.occurred_at,
     );
     const history = this.#store.findHistory({
-      familyId: this.#familyId,
-      subjectId: this.#personId,
+      familyId: subject.family_id,
+      subjectId: subject.person_id,
       before: event.occurred_at,
       maxAgeDays: 30,
       limit: 30,
@@ -104,16 +107,26 @@ export class PostCallAnalysisCoordinator {
 
     this.#store.save({
       callId: event.data.call_session_id,
-      familyId: this.#familyId,
-      subjectId: this.#personId,
+      familyId: subject.family_id,
+      subjectId: subject.person_id,
       transcript,
       analysis,
     });
-    const observationCount = await this.#publisher.sendAnalysis({
-      callSessionId: event.data.call_session_id,
-      occurredAt: event.occurred_at,
-      analysis,
-    });
+    const [observationCount] = await Promise.all([
+      this.#publisher.sendAnalysis({
+        callSessionId: event.data.call_session_id,
+        occurredAt: event.occurred_at,
+        analysis,
+        subject,
+      }),
+      this.#publisher.sendCallResult({
+        callSessionId: event.data.call_session_id,
+        startedAt: event.data.started_at,
+        endedAt: event.data.ended_at,
+        analysis,
+        subject,
+      }),
+    ]);
 
     return { status: analysis.status, observationCount };
   }

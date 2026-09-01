@@ -29,8 +29,9 @@ async function main(): Promise<void> {
     postCallAnalysis = new PostCallAnalysisCoordinator({
       apiKey: config.openAiApiKey,
       model: config.openAiAnalysisModel,
-      familyId: config.observationHandoff.familyId,
-      personId: config.observationHandoff.personId,
+      ...(config.observationHandoff.defaultIdentity
+        ? { defaultIdentity: config.observationHandoff.defaultIdentity }
+        : {}),
     }, {
       store: analysisStore,
       publisher: observationHandoff,
