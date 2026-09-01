@@ -9,9 +9,12 @@
   },
   "scripts": {
     "build": "tsc",
-    "analyze": "node --import tsx apps/voice-gateway/src/analysis/transcript-analysis-poc.ts",
+    "analyze": "node --import tsx apps/voice-gateway/src/analysis/structured-analysis-poc.ts",
+    "analyze:legacy": "node --import tsx apps/voice-gateway/src/analysis/transcript-analysis-poc.ts",
     "db:setup": "node --import tsx apps/voice-gateway/src/database/setup.ts",
     "db:seed": "node --import tsx apps/voice-gateway/src/database/seed.ts",
+    "family:test-token": "node --import tsx apps/voice-gateway/src/family/issue-test-token.ts",
+    "family:consent": "node --import tsx apps/voice-gateway/src/family/consent-poc.ts",
     "dev": "node --import tsx apps/voice-gateway/src/index.ts",
     "start": "node dist/apps/voice-gateway/src/index.js",
     "lint": "eslint .",
@@ -23,9 +26,10 @@
   "dependencies": {
     "@fastify/formbody": "^9.0.0",
     "@fastify/websocket": "^11.3.0",
-    "better-sqlite3": "^11.10.0",
+    "better-sqlite3": "^12.4.1",
     "dotenv": "^17.4.2",
     "fastify": "^5.12.1",
+    "jsonwebtoken": "^9.0.3",
     "twilio": "^6.1.0",
     "ws": "^8.21.3",
     "zod": "^4.4.3"

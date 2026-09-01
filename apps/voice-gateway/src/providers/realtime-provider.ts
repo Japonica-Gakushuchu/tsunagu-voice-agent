@@ -1,5 +1,6 @@
 export type RealtimeProviderEvent =
   | { type: "output_audio"; payload: string }
+  | { type: "transcript_turn"; speaker: "user" | "assistant"; text: string }
   | { type: "input_speech_started" }
   | { type: "response_finished" }
   | { type: "provider_error" }

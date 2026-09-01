@@ -17,12 +17,15 @@ const environmentSchema = z.object({
   OPENAI_API_KEY: z.string().min(1),
   OPENAI_REALTIME_MODEL: z.string().min(1).default("gpt-realtime-2.1"),
   OPENAI_REALTIME_VOICE: z.string().min(1).default("marin"),
+  OPENAI_TRANSCRIPTION_MODEL: z.string().min(1).default("gpt-4o-mini-transcribe"),
   MAX_CALL_DURATION_SECONDS: z.coerce.number().int().min(30).max(600).default(180),
   DATABASE_PATH: z.string().min(1).default("data/tsunagu.db"),
-  FAMILY_API_TOKEN: z.preprocess(
+  FAMILY_JWT_SECRET: z.preprocess(
     (value) => value === "" ? undefined : value,
     z.string().min(32).optional(),
   ),
+  FAMILY_JWT_ISSUER: z.string().min(1).default("tsunagu-family-auth"),
+  FAMILY_JWT_AUDIENCE: z.string().min(1).default("tsunagu-voice-family-api"),
 });
 
 export interface VoiceGatewayConfig {
@@ -34,9 +37,12 @@ export interface VoiceGatewayConfig {
   openAiApiKey: string;
   openAiRealtimeModel: string;
   openAiRealtimeVoice: string;
+  openAiTranscriptionModel: string;
   maxCallDurationMs: number;
   databasePath: string;
-  familyApiToken?: string;
+  familyJwtSecret?: string;
+  familyJwtIssuer: string;
+  familyJwtAudience: string;
 }
 
 export class ConfigurationError extends Error {
@@ -74,10 +80,13 @@ export function loadVoiceGatewayConfig(
     openAiApiKey: result.data.OPENAI_API_KEY,
     openAiRealtimeModel: result.data.OPENAI_REALTIME_MODEL,
     openAiRealtimeVoice: result.data.OPENAI_REALTIME_VOICE,
+    openAiTranscriptionModel: result.data.OPENAI_TRANSCRIPTION_MODEL,
     maxCallDurationMs: result.data.MAX_CALL_DURATION_SECONDS * 1_000,
     databasePath: result.data.DATABASE_PATH,
-    ...(result.data.FAMILY_API_TOKEN
-      ? { familyApiToken: result.data.FAMILY_API_TOKEN }
+    familyJwtIssuer: result.data.FAMILY_JWT_ISSUER,
+    familyJwtAudience: result.data.FAMILY_JWT_AUDIENCE,
+    ...(result.data.FAMILY_JWT_SECRET
+      ? { familyJwtSecret: result.data.FAMILY_JWT_SECRET }
       : {}),
   };
 }

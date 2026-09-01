@@ -85,4 +85,50 @@ describe("post-call analysis and family projection", () => {
       ai_insight: "問題なし", family_summary: "問題なし",
     }).success).toBe(false);
   });
+
+  it("excludes observations containing prohibited private or diagnostic text", () => {
+    const meal = {
+      mention_status: "mentioned" as const,
+      assessment: "attention" as const,
+      observation: "銀行口座と暗証番号を確認した。認知症に違いない。",
+      confidence: 0.9,
+      evidence: [{ speaker: "user" as const, text: "共有しない根拠" }],
+      privacy: {
+        sharing_scope: "family_candidate" as const,
+        sensitivity: "normal" as const,
+        approval_required: true as const,
+      },
+    };
+    const analysis = postCallAnalysisV1Schema.parse({
+      schema_version: "post_call_analysis.v1",
+      meal, sleep: notMentioned, outing: notMentioned, mood: notMentioned,
+    });
+    expect(createFamilyProjection(analysis, new Set(["meal"]))).toEqual({
+      schema_version: "family_projection.v1",
+      overall_status: "insufficient_information",
+      meal_status: "unknown", sleep_status: "unknown",
+      outing_status: "unknown", mood_status: "unknown",
+      ai_insight: null, family_summary: null,
+    });
+  });
+
+  it("excludes an observation that exceeds the family output length limit", () => {
+    const meal = {
+      mention_status: "mentioned" as const,
+      assessment: "no_issue" as const,
+      observation: "食事は普段どおり。".repeat(30),
+      confidence: 0.9,
+      evidence: [{ speaker: "user" as const, text: "今日はいつもどおり食べたよ" }],
+      privacy: {
+        sharing_scope: "family_candidate" as const,
+        sensitivity: "normal" as const,
+        approval_required: true as const,
+      },
+    };
+    const analysis = postCallAnalysisV1Schema.parse({
+      schema_version: "post_call_analysis.v1",
+      meal, sleep: notMentioned, outing: notMentioned, mood: notMentioned,
+    });
+    expect(createFamilyProjection(analysis, new Set(["meal"])).overall_status).toBe("insufficient_information");
+  });
 });

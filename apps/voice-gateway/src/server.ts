@@ -9,7 +9,7 @@ import { AnalysisStore } from "./analysis/analysis-store.js";
 import { CallSessionRegistry } from "./call/session-registry.js";
 import type { VoiceGatewayConfig } from "./config.js";
 import { registerFamilyApi } from "./family/family-api.js";
-import { TwilioOpenAiBridge } from "./media/twilio-openai-bridge.js";
+import { TwilioOpenAiBridge, type CallTranscript } from "./media/twilio-openai-bridge.js";
 import { ConsoleSafeLogger, type SafeLogger } from "./observability/safe-logger.js";
 import { OpenAiRealtimeProvider } from "./providers/openai-realtime-provider.js";
 import type { RealtimeProviderFactory } from "./providers/realtime-provider.js";
@@ -25,6 +25,7 @@ export interface VoiceGatewayOptions {
   providerFactory?: RealtimeProviderFactory;
   logger?: SafeLogger;
   onCallCompleted?(event: CallCompletedV1): void;
+  onTranscriptReady?(transcript: CallTranscript): void;
   analysisStore?: AnalysisStore;
 }
 
@@ -42,6 +43,7 @@ export async function buildVoiceGateway(
         apiKey: config.openAiApiKey,
         model: config.openAiRealtimeModel,
         voice: config.openAiRealtimeVoice,
+        transcriptionModel: config.openAiTranscriptionModel,
       }));
 
   await app.register(formbody);
@@ -49,12 +51,19 @@ export async function buildVoiceGateway(
   await registerTwilioVoiceWebhook(app, { config, sessions });
 
   let ownedStore: AnalysisStore | undefined;
-  if (config.familyApiToken) {
+  if (config.familyJwtSecret) {
     const databasePath = resolve(process.cwd(), config.databasePath);
     await mkdir(dirname(databasePath), { recursive: true });
     const store = options.analysisStore ?? new AnalysisStore(databasePath);
     if (!options.analysisStore) ownedStore = store;
-    await registerFamilyApi(app, { store, apiToken: config.familyApiToken });
+    await registerFamilyApi(app, {
+      store,
+      jwt: {
+        secret: config.familyJwtSecret,
+        issuer: config.familyJwtIssuer,
+        audience: config.familyJwtAudience,
+      },
+    });
     app.addHook("onClose", async () => ownedStore?.close());
   }
 
@@ -87,6 +96,7 @@ export async function buildVoiceGateway(
         logger,
         maxCallDurationMs: config.maxCallDurationMs,
         onCompleted: options.onCallCompleted ?? (() => undefined),
+        ...(options.onTranscriptReady ? { onTranscriptReady: options.onTranscriptReady } : {}),
       });
       socket.on("message", (data) => {
         void bridge.handleMessage(data.toString());

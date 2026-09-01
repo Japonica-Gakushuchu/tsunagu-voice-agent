@@ -28,6 +28,13 @@ export interface TwilioOpenAiBridgeDependencies {
   logger: SafeLogger;
   maxCallDurationMs: number;
   onCompleted(event: CallCompletedV1): void;
+  onTranscriptReady?(transcript: CallTranscript): void;
+}
+
+export interface CallTranscript {
+  callSessionId: string;
+  turns: Array<{ speaker: "user" | "assistant"; text: string }>;
+  text: string;
 }
 
 export class TwilioOpenAiBridge {
@@ -43,6 +50,7 @@ export class TwilioOpenAiBridge {
   readonly #pendingInputAudio: string[] = [];
   #maximumDurationTimer: NodeJS.Timeout | undefined;
   #finished = false;
+  readonly #transcriptTurns: CallTranscript["turns"] = [];
 
   constructor(dependencies: TwilioOpenAiBridgeDependencies) {
     this.#dependencies = dependencies;
@@ -182,6 +190,11 @@ export class TwilioOpenAiBridge {
           this.#send(createTwilioMarkMessage(streamSid, markName));
         }
         return;
+      case "transcript_turn": {
+        const text = event.text.trim();
+        if (text) this.#transcriptTurns.push({ speaker: event.speaker, text });
+        return;
+      }
       case "input_speech_started":
         if (this.#responseInProgress) {
           this.#provider?.cancelResponse();
@@ -252,6 +265,14 @@ export class TwilioOpenAiBridge {
       endedAt,
       disconnectReason: reason,
     });
+    if (this.#transcriptTurns.length > 0) {
+      const turns = this.#transcriptTurns.map((turn) => ({ ...turn }));
+      this.#dependencies.onTranscriptReady?.({
+        callSessionId: session.id,
+        turns,
+        text: turns.map((turn) => `${turn.speaker === "user" ? "ユーザー" : "AI"}: ${turn.text}`).join("\n"),
+      });
+    }
     this.#dependencies.sessions.delete(session.id);
     this.#dependencies.onCompleted(event);
     this.#dependencies.logger.info("call_completed", {

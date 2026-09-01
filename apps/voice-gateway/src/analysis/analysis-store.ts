@@ -1,14 +1,37 @@
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import type { FamilyNotificationV1 } from "../../../../packages/contracts/src/family-notification-v1.js";
+import {
+  type FamilyProjectionV1,
+  type PostCallAnalysisV1,
+  postCallAnalysisV1Schema,
+} from "../../../../packages/contracts/src/post-call-analysis-v1.js";
 import type { TranscriptAnalysis } from "./analysis-schema.js";
 import { transcriptAnalysisSchema } from "./analysis-schema.js";
+import { evaluateStructuredSafety } from "./structured-safety.js";
+import {
+  createFamilyProjectionFromTranscriptAnalysis,
+  createFamilyProjection,
+  type FamilyTopic,
+} from "../family/projection-policy.js";
 
 type AnalysisRow = { call_id: string; transcript: string; analysis_json: string; analyzed_at: string };
 type NotificationRow = { event_id: string; subject_id: string; conversation_id: string; event_type: string; payload_json: string; status: string; created_at: string; delivered_at: string | null };
+type AuditRow = { id: string; event_type: string; family_id: string; actor_person_id: string | null; subject_person_id: string | null; conversation_id: string | null; target_event_id: string | null; metadata_json: string; created_at: string };
 export type StoredAnalysis = { callId: string; transcript: string; analysis: TranscriptAnalysis; analyzedAt: string };
 export type FamilyNotification = FamilyNotificationV1;
 export type FamilyRole = "senior" | "child";
+export type AuditEvent = {
+  id: string;
+  eventType: string;
+  familyId: string;
+  actorPersonId: string | null;
+  subjectPersonId: string | null;
+  conversationId: string | null;
+  targetEventId: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+};
 
 export class AnalysisStore {
   readonly #database: Database.Database;
@@ -83,9 +106,67 @@ export class AnalysisStore {
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, delivered_at TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_family_notifications_pending ON family_notifications(status, created_at);
+      CREATE TABLE IF NOT EXISTS family_projections (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        family_id TEXT NOT NULL REFERENCES families(id),
+        subject_person_id TEXT NOT NULL REFERENCES persons(id),
+        schema_version TEXT NOT NULL,
+        projection_json TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS structured_analyses (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        schema_version TEXT NOT NULL,
+        analysis_json TEXT NOT NULL,
+        analyzed_at TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS family_topic_consents (
+        family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+        subject_person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+        topic TEXT NOT NULL CHECK(topic IN ('meal','sleep','outing','mood')),
+        status TEXT NOT NULL CHECK(status IN ('granted','revoked')),
+        policy_version TEXT NOT NULL,
+        granted_at TEXT,
+        revoked_at TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(family_id, subject_person_id, topic)
+      );
+      CREATE TABLE IF NOT EXISTS safety_assessments (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        flags_json TEXT NOT NULL,
+        requires_human_review INTEGER NOT NULL,
+        rule_version TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS audit_events (
+        id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        family_id TEXT NOT NULL REFERENCES families(id),
+        actor_person_id TEXT REFERENCES persons(id),
+        subject_person_id TEXT REFERENCES persons(id),
+        conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+        target_event_id TEXT,
+        metadata_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_events_family_time
+        ON audit_events(family_id, created_at DESC);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (6, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (7, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (8, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (9, CURRENT_TIMESTAMP);
+      DELETE FROM family_notifications
+        WHERE json_extract(payload_json, '$.schema_version') IS NULL
+           OR json_extract(payload_json, '$.schema_version') != 'family_projection.v1';
     `);
   }
 
@@ -96,6 +177,34 @@ export class AnalysisStore {
       this.#database.prepare(`INSERT INTO family_members(family_id,person_id,role) VALUES (?,?,?)
         ON CONFLICT(family_id,person_id) DO UPDATE SET role=excluded.role`).run(input.familyId, input.personId, input.role);
     })();
+  }
+
+  setFamilyTopicConsent(input: { familyId: string; subjectId: string; topic: FamilyTopic; granted: boolean; policyVersion: string; occurredAt?: string }): void {
+    const occurredAt = input.occurredAt ?? new Date().toISOString();
+    const member = this.#database.prepare("SELECT role FROM family_members WHERE family_id=? AND person_id=?").get(input.familyId, input.subjectId) as { role: string } | undefined;
+    if (member?.role !== "senior") throw new Error("consent subject must be the senior member of the family");
+    this.#database.transaction(() => {
+      this.#database.prepare(`INSERT INTO family_topic_consents(family_id,subject_person_id,topic,status,policy_version,granted_at,revoked_at,updated_at)
+        VALUES (@familyId,@subjectId,@topic,@status,@policyVersion,@grantedAt,@revokedAt,@occurredAt)
+        ON CONFLICT(family_id,subject_person_id,topic) DO UPDATE SET status=excluded.status,policy_version=excluded.policy_version,
+          granted_at=excluded.granted_at,revoked_at=excluded.revoked_at,updated_at=excluded.updated_at`).run({
+        familyId: input.familyId, subjectId: input.subjectId, topic: input.topic,
+        status: input.granted ? "granted" : "revoked", policyVersion: input.policyVersion,
+        grantedAt: input.granted ? occurredAt : null, revokedAt: input.granted ? null : occurredAt,
+        occurredAt,
+      });
+      this.#recordAudit({
+        eventType: input.granted ? "family_topic_consent.granted.v1" : "family_topic_consent.revoked.v1",
+        familyId: input.familyId, actorPersonId: input.subjectId, subjectPersonId: input.subjectId,
+        metadata: { topic: input.topic, policy_version: input.policyVersion }, createdAt: occurredAt,
+      });
+    })();
+  }
+
+  getApprovedFamilyTopics(familyId: string, subjectId: string): ReadonlySet<FamilyTopic> {
+    const rows = this.#database.prepare(`SELECT topic FROM family_topic_consents
+      WHERE family_id=? AND subject_person_id=? AND status='granted'`).all(familyId, subjectId) as Array<{ topic: FamilyTopic }>;
+    return new Set(rows.map((row) => row.topic));
   }
 
   save(input: { callId: string; familyId: string; subjectId: string; transcript: string; analysis: TranscriptAnalysis }): void {
@@ -118,7 +227,34 @@ export class AnalysisStore {
         this.#database.prepare(`INSERT INTO memories(id,conversation_id,subject_id,category,summary,sensitivity,sharing_scope,approval_required,evidence_json)
           VALUES (@id,@conversationId,@subjectId,@category,@summary,@sensitivity,@sharingScope,@approvalRequired,@evidenceJson)`).run({ id: randomUUID(), conversationId: input.callId, subjectId: input.subjectId, category: note.category, summary: note.summary, sensitivity: note.sensitivity, sharingScope: note.sharingScope, approvalRequired: note.approvalRequired ? 1 : 0, evidenceJson: JSON.stringify(note.evidence) });
       }
-      this.#enqueueNotifications(input.callId, input.subjectId, analysis);
+      this.#saveFamilyProjection(input.callId, input.familyId, input.subjectId, analysis, this.getApprovedFamilyTopics(input.familyId, input.subjectId));
+    })();
+  }
+
+  saveStructured(input: { callId: string; familyId: string; subjectId: string; transcript: string; analysis: PostCallAnalysisV1; analyzedAt?: string }): void {
+    const analysis = postCallAnalysisV1Schema.parse(input.analysis);
+    const analyzedAt = input.analyzedAt ?? new Date().toISOString();
+    this.#database.transaction(() => {
+      const subject = this.#database.prepare("SELECT role FROM family_members WHERE family_id=? AND person_id=?").get(input.familyId, input.subjectId) as { role: string } | undefined;
+      if (subject?.role !== "senior") throw new Error("conversation subject must be the senior member of the family");
+      this.#database.prepare(`INSERT INTO conversations(id,subject_id,status,analyzed_at) VALUES (?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET subject_id=excluded.subject_id,status=excluded.status,analyzed_at=excluded.analyzed_at,updated_at=CURRENT_TIMESTAMP`).run(input.callId, input.subjectId, "analyzed", analyzedAt);
+      this.#database.prepare(`INSERT INTO conversation_owners(conversation_id,family_id,subject_person_id) VALUES (?,?,?)
+        ON CONFLICT(conversation_id) DO UPDATE SET family_id=excluded.family_id,subject_person_id=excluded.subject_person_id`).run(input.callId, input.familyId, input.subjectId);
+      this.#database.prepare(`INSERT INTO transcripts(conversation_id,content) VALUES (?,?)
+        ON CONFLICT(conversation_id) DO UPDATE SET content=excluded.content`).run(input.callId, input.transcript);
+      this.#database.prepare(`INSERT INTO structured_analyses(conversation_id,schema_version,analysis_json,analyzed_at) VALUES (?,'post_call_analysis.v1',?,?)
+        ON CONFLICT(conversation_id) DO UPDATE SET schema_version=excluded.schema_version,analysis_json=excluded.analysis_json,analyzed_at=excluded.analyzed_at,updated_at=CURRENT_TIMESTAMP`).run(input.callId, JSON.stringify(analysis), analyzedAt);
+      const safetyFlags = evaluateStructuredSafety(input.transcript);
+      this.#database.prepare(`INSERT INTO safety_assessments(conversation_id,flags_json,requires_human_review,rule_version)
+        VALUES (?,?,?,'structured-safety.v1') ON CONFLICT(conversation_id) DO UPDATE SET flags_json=excluded.flags_json,
+        requires_human_review=excluded.requires_human_review,rule_version=excluded.rule_version,updated_at=CURRENT_TIMESTAMP`).run(
+        input.callId, JSON.stringify(safetyFlags), safetyFlags.length > 0 ? 1 : 0,
+      );
+      this.#replaceJson("daily_states", "state_json", input.callId, analysis);
+      this.#database.prepare("DELETE FROM family_notifications WHERE conversation_id=? AND status='pending'").run(input.callId);
+      const projection = createFamilyProjection(analysis, this.getApprovedFamilyTopics(input.familyId, input.subjectId));
+      this.#persistFamilyProjection(input.callId, input.familyId, input.subjectId, projection);
     })();
   }
 
@@ -126,14 +262,28 @@ export class AnalysisStore {
     this.#database.prepare(`INSERT INTO ${table}(conversation_id,${column}) VALUES (?,?) ON CONFLICT(conversation_id) DO UPDATE SET ${column}=excluded.${column}`).run(conversationId, JSON.stringify(value));
   }
 
-  #enqueueNotifications(conversationId: string, subjectId: string, analysis: TranscriptAnalysis): void {
-    const candidates: Record<string, unknown>[] = [
-      ...analysis.shareCandidates.map((item) => ({ kind: "share_candidate", ...item })),
-      ...analysis.conversationNotes.filter((item) => item.sharingScope === "family_candidate").map((item) => ({ kind: "memory_candidate", category: item.category, summary: item.summary, approvalRequired: item.approvalRequired })),
-    ];
-    for (const candidate of candidates) {
-      this.#database.prepare(`INSERT INTO family_notifications(event_id,subject_id,conversation_id,event_type,payload_json,created_at) VALUES (?, ?, ?, 'family.notification.created.v1', ?, ?)`).run(randomUUID(), subjectId, conversationId, JSON.stringify(candidate), new Date().toISOString());
-    }
+  #saveFamilyProjection(conversationId: string, familyId: string, subjectId: string, analysis: TranscriptAnalysis, approvedTopics: ReadonlySet<FamilyTopic>): void {
+    const projection = createFamilyProjectionFromTranscriptAnalysis(analysis, approvedTopics);
+    this.#persistFamilyProjection(conversationId, familyId, subjectId, projection);
+  }
+
+  #persistFamilyProjection(conversationId: string, familyId: string, subjectId: string, projection: FamilyProjectionV1): void {
+    const serialized = JSON.stringify(projection);
+    this.#database.prepare(`INSERT INTO family_projections(conversation_id,family_id,subject_person_id,schema_version,projection_json)
+      VALUES (?, ?, ?, 'family_projection.v1', ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET projection_json=excluded.projection_json,schema_version=excluded.schema_version,updated_at=CURRENT_TIMESTAMP`).run(conversationId, familyId, subjectId, serialized);
+    const eventId = randomUUID();
+    const createdAt = new Date().toISOString();
+    this.#database.prepare(`INSERT INTO family_notifications(event_id,subject_id,conversation_id,event_type,payload_json,created_at)
+      VALUES (?, ?, ?, 'family.notification.created.v1', ?, ?)`).run(eventId, subjectId, conversationId, serialized, createdAt);
+    const sharedTopics = (["meal", "sleep", "outing", "mood"] as const)
+      .filter((topic) => projection[`${topic}_status`] !== "unknown");
+    this.#recordAudit({
+      eventType: "family_projection.created.v1", familyId, subjectPersonId: subjectId,
+      conversationId, targetEventId: eventId,
+      metadata: { schema_version: projection.schema_version, overall_status: projection.overall_status, shared_topics: sharedTopics },
+      createdAt,
+    });
   }
 
   findByCallId(callId: string, familyId: string, subjectId: string): StoredAnalysis | undefined {
@@ -166,9 +316,41 @@ export class AnalysisStore {
   }
   markNotificationDelivered(familyId: string, viewerPersonId: string, eventId: string): boolean {
     this.#assertChildMembership(familyId, viewerPersonId);
-    return this.#database.prepare(`UPDATE family_notifications SET status='delivered',delivered_at=?
-      WHERE event_id=? AND status='pending' AND conversation_id IN
-        (SELECT conversation_id FROM conversation_owners WHERE family_id=?)`).run(new Date().toISOString(), eventId, familyId).changes === 1;
+    const deliveredAt = new Date().toISOString();
+    return this.#database.transaction(() => {
+      const row = this.#database.prepare(`SELECT n.conversation_id,n.subject_id FROM family_notifications n
+        JOIN conversation_owners o ON o.conversation_id=n.conversation_id
+        WHERE n.event_id=? AND n.status='pending' AND o.family_id=?`).get(eventId, familyId) as { conversation_id: string; subject_id: string } | undefined;
+      if (!row) return false;
+      const changed = this.#database.prepare(`UPDATE family_notifications SET status='delivered',delivered_at=?
+        WHERE event_id=? AND status='pending'`).run(deliveredAt, eventId).changes === 1;
+      if (!changed) return false;
+      this.#recordAudit({
+        eventType: "family_notification.acknowledged.v1", familyId, actorPersonId: viewerPersonId,
+        subjectPersonId: row.subject_id, conversationId: row.conversation_id, targetEventId: eventId,
+        metadata: {}, createdAt: deliveredAt,
+      });
+      return true;
+    })();
+  }
+  listAuditEvents(familyId: string, limit = 100): AuditEvent[] {
+    const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit)));
+    const rows = this.#database.prepare(`SELECT id,event_type,family_id,actor_person_id,subject_person_id,
+      conversation_id,target_event_id,metadata_json,created_at FROM audit_events
+      WHERE family_id=? ORDER BY created_at DESC,id DESC LIMIT ?`).all(familyId, safeLimit) as AuditRow[];
+    return rows.map((row) => ({
+      id: row.id, eventType: row.event_type, familyId: row.family_id,
+      actorPersonId: row.actor_person_id, subjectPersonId: row.subject_person_id,
+      conversationId: row.conversation_id, targetEventId: row.target_event_id,
+      metadata: JSON.parse(row.metadata_json) as Record<string, unknown>, createdAt: row.created_at,
+    }));
+  }
+  #recordAudit(input: { eventType: string; familyId: string; actorPersonId?: string; subjectPersonId?: string; conversationId?: string; targetEventId?: string; metadata: Record<string, unknown>; createdAt?: string }): void {
+    this.#database.prepare(`INSERT INTO audit_events(id,event_type,family_id,actor_person_id,subject_person_id,
+      conversation_id,target_event_id,metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)`).run(
+      randomUUID(), input.eventType, input.familyId, input.actorPersonId ?? null, input.subjectPersonId ?? null,
+      input.conversationId ?? null, input.targetEventId ?? null, JSON.stringify(input.metadata), input.createdAt ?? new Date().toISOString(),
+    );
   }
   #assertChildMembership(familyId: string, personId: string): void {
     const member = this.#database.prepare("SELECT role FROM family_members WHERE family_id=? AND person_id=?").get(familyId, personId) as { role: string } | undefined;

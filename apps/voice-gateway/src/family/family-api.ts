@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import jwt from "jsonwebtoken";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AnalysisStore } from "../analysis/analysis-store.js";
@@ -6,39 +6,48 @@ import type { AnalysisStore } from "../analysis/analysis-store.js";
 const querySchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) });
 const familyParamsSchema = z.object({ familyId: z.string().min(1).max(128) });
 const eventParamsSchema = familyParamsSchema.extend({ eventId: z.string().uuid() });
-const personIdSchema = z.string().min(1).max(128);
+const claimsSchema = z.object({
+  sub: z.string().min(1).max(128),
+  family_id: z.string().min(1).max(128),
+  role: z.literal("child"),
+});
 
-function authorized(request: FastifyRequest, token: string): boolean {
+export type FamilyJwtConfig = { secret: string; issuer: string; audience: string };
+
+function authenticate(request: FastifyRequest, config: FamilyJwtConfig) {
   const header = request.headers.authorization;
-  if (!header?.startsWith("Bearer ")) return false;
-  const supplied = Buffer.from(header.slice(7));
-  const expected = Buffer.from(token);
-  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+  if (!header?.startsWith("Bearer ")) return undefined;
+  try {
+    return claimsSchema.parse(jwt.verify(header.slice(7), config.secret, {
+      algorithms: ["HS256"], issuer: config.issuer, audience: config.audience,
+    }));
+  } catch {
+    return undefined;
+  }
 }
 
-export async function registerFamilyApi(app: FastifyInstance, input: { store: AnalysisStore; apiToken: string }): Promise<void> {
-  app.addHook("onRequest", async (request, reply) => {
-    if (request.url.startsWith("/v1/families/") && !authorized(request, input.apiToken)) {
-      return reply.code(401).send({ error: "unauthorized" });
-    }
-  });
+export async function registerFamilyApi(app: FastifyInstance, input: { store: AnalysisStore; jwt: FamilyJwtConfig }): Promise<void> {
   app.get("/v1/families/:familyId/notifications", async (request, reply) => {
+    const claims = authenticate(request, input.jwt);
+    if (!claims) return reply.code(401).send({ error: "unauthorized" });
     const query = querySchema.safeParse(request.query);
     const params = familyParamsSchema.safeParse(request.params);
-    const personId = personIdSchema.safeParse(request.headers["x-person-id"]);
-    if (!query.success || !params.success || !personId.success) return reply.code(400).send({ error: "invalid_request" });
+    if (!query.success || !params.success) return reply.code(400).send({ error: "invalid_request" });
+    if (claims.family_id !== params.data.familyId) return reply.code(403).send({ error: "forbidden" });
     try {
-      return { data: input.store.listPendingNotifications(params.data.familyId, personId.data, query.data.limit) };
+      return { data: input.store.listPendingNotifications(params.data.familyId, claims.sub, query.data.limit) };
     } catch {
       return reply.code(403).send({ error: "forbidden" });
     }
   });
   app.post("/v1/families/:familyId/notifications/:eventId/ack", async (request, reply) => {
+    const claims = authenticate(request, input.jwt);
+    if (!claims) return reply.code(401).send({ error: "unauthorized" });
     const params = eventParamsSchema.safeParse(request.params);
-    const personId = personIdSchema.safeParse(request.headers["x-person-id"]);
-    if (!params.success || !personId.success) return reply.code(400).send({ error: "invalid_request" });
+    if (!params.success) return reply.code(400).send({ error: "invalid_request" });
+    if (claims.family_id !== params.data.familyId) return reply.code(403).send({ error: "forbidden" });
     try {
-      if (!input.store.markNotificationDelivered(params.data.familyId, personId.data, params.data.eventId)) {
+      if (!input.store.markNotificationDelivered(params.data.familyId, claims.sub, params.data.eventId)) {
         return reply.code(404).send({ error: "notification_not_found" });
       }
     } catch {

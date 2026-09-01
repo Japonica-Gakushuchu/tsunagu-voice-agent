@@ -83,8 +83,8 @@ export const familyProjectionV1Schema = z.object({
   sleep_status: familyStatusSchema,
   outing_status: familyStatusSchema,
   mood_status: familyStatusSchema,
-  ai_insight: z.string().min(1).nullable(),
-  family_summary: z.string().min(1).nullable(),
+  ai_insight: z.string().min(1).max(240).nullable(),
+  family_summary: z.string().min(1).max(240).nullable(),
 }).strict().superRefine((value, context) => {
   const statuses = [value.meal_status, value.sleep_status, value.outing_status, value.mood_status];
   if (value.overall_status === "normal" && !statuses.includes("normal")) {

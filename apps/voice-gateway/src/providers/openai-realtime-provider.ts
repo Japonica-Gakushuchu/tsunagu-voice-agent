@@ -10,6 +10,7 @@ export interface OpenAiRealtimeProviderConfig {
   apiKey: string;
   model: string;
   voice: string;
+  transcriptionModel: string;
 }
 
 const SYSTEM_INSTRUCTIONS = `
@@ -22,6 +23,7 @@ const SYSTEM_INSTRUCTIONS = `
 type OpenAiServerEvent = {
   type?: unknown;
   delta?: unknown;
+  transcript?: unknown;
 };
 
 export class OpenAiRealtimeProvider implements RealtimeProviderSession {
@@ -66,6 +68,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
             audio: {
               input: {
                 format: { type: "audio/pcmu" },
+                transcription: { model: this.#config.transcriptionModel },
                 turn_detection: {
                   type: "semantic_vad",
                   create_response: true,
@@ -125,6 +128,16 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
 
     if (event.type === "response.output_audio.delta" && typeof event.delta === "string") {
       this.#emit({ type: "output_audio", payload: event.delta });
+    } else if (
+      event.type === "conversation.item.input_audio_transcription.completed" &&
+      typeof event.transcript === "string"
+    ) {
+      this.#emit({ type: "transcript_turn", speaker: "user", text: event.transcript });
+    } else if (
+      event.type === "response.output_audio_transcript.done" &&
+      typeof event.transcript === "string"
+    ) {
+      this.#emit({ type: "transcript_turn", speaker: "assistant", text: event.transcript });
     } else if (event.type === "input_audio_buffer.speech_started") {
       this.#emit({ type: "input_speech_started" });
     } else if (event.type === "response.done") {

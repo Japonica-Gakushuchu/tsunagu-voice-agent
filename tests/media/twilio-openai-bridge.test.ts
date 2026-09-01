@@ -139,6 +139,40 @@ describe("TwilioOpenAiBridge", () => {
     expect(sessions.size).toBe(0);
   });
 
+  it("collects user and assistant transcripts without adding them to call.completed", async () => {
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const completed: CallCompletedV1[] = [];
+    const onTranscriptReady = vi.fn();
+    const bridge = new TwilioOpenAiBridge({
+      socket, sessions, providerFactory: () => provider, logger: silentLogger,
+      maxCallDurationMs: 180_000,
+      onCompleted: (event) => completed.push(event),
+      onTranscriptReady,
+    });
+
+    await bridge.handleMessage(JSON.stringify({
+      event: "start", streamSid: "MZtest",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+    provider.emit({ type: "transcript_turn", speaker: "user", text: " よく眠れたよ。 " });
+    provider.emit({ type: "transcript_turn", speaker: "assistant", text: "それはよかったです。" });
+    await bridge.handleMessage(JSON.stringify({ event: "stop", streamSid: "MZtest" }));
+
+    expect(onTranscriptReady).toHaveBeenCalledWith({
+      callSessionId: session.id,
+      turns: [
+        { speaker: "user", text: "よく眠れたよ。" },
+        { speaker: "assistant", text: "それはよかったです。" },
+      ],
+      text: "ユーザー: よく眠れたよ。\nAI: それはよかったです。",
+    });
+    expect(JSON.stringify(completed[0])).not.toContain("よく眠れた");
+    expect(JSON.stringify(completed[0])).not.toContain("transcript");
+  });
+
   it("closes the call without retrying when the provider connection fails", async () => {
     const sessions = new CallSessionRegistry();
     const session = createStartedSession(sessions);
