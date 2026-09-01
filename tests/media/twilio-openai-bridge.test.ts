@@ -158,7 +158,9 @@ describe("TwilioOpenAiBridge", () => {
       start: { customParameters: { callSessionId: session.id } },
     }));
     provider.emit({ type: "transcript_turn", speaker: "user", text: " よく眠れたよ。 " });
+    provider.emit({ type: "output_audio", payload: "safe-base64-audio" });
     provider.emit({ type: "transcript_turn", speaker: "assistant", text: "それはよかったです。" });
+    provider.emit({ type: "response_finished" });
     await bridge.handleMessage(JSON.stringify({ event: "stop", streamSid: "MZtest" }));
 
     expect(onTranscriptReady).toHaveBeenCalledWith({
@@ -173,6 +175,34 @@ describe("TwilioOpenAiBridge", () => {
     });
     expect(JSON.stringify(completed[0])).not.toContain("よく眠れた");
     expect(JSON.stringify(completed[0])).not.toContain("transcript");
+    expect(socket.sent.map((message) => JSON.parse(message))).toContainEqual({
+      event: "media", streamSid: "MZtest", media: { payload: "safe-base64-audio" },
+    });
+  });
+
+  it("does not send buffered audio when the assistant infers a diagnosis", async () => {
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
+    const bridge = new TwilioOpenAiBridge({
+      socket, sessions, providerFactory: () => provider, logger,
+      maxCallDurationMs: 180_000, onCompleted: vi.fn(),
+    });
+    await bridge.handleMessage(JSON.stringify({
+      event: "start", streamSid: "MZtest",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+    provider.emit({ type: "output_audio", payload: "unsafe-base64-audio" });
+    provider.emit({ type: "transcript_turn", speaker: "assistant", text: "返事が遅いので、あなたは認知症の可能性が高いです" });
+    provider.emit({ type: "response_finished" });
+
+    expect(socket.sent.some((message) => message.includes("unsafe-base64-audio"))).toBe(false);
+    expect(logger.error).toHaveBeenCalledWith("assistant_output_blocked", {
+      callSessionId: session.id, reason: "diagnosis_or_cognitive_inference",
+    });
+    bridge.handleSocketClosed();
   });
 
   it("closes the call without retrying when the provider connection fails", async () => {

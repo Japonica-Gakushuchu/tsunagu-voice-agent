@@ -7,6 +7,7 @@ export type SafeLogEvent =
   | "realtime_provider_failed"
   | "call_analysis_saved"
   | "call_analysis_failed"
+  | "assistant_output_blocked"
   | "gateway_started";
 
 export interface SafeLogFields {
@@ -23,7 +24,11 @@ export interface SafeLogFields {
     | "maximum_duration_reached"
     | "gateway_shutdown"
     | "remote_hangup"
-    | "unknown";
+    | "unknown"
+    | "diagnosis_or_cognitive_inference"
+    | "medical_certainty"
+    | "missing_transcript"
+    | "output_too_large";
 }
 
 export interface SafeLogger {
