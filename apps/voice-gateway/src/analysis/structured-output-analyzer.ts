@@ -10,7 +10,7 @@ delete schema.$schema;
 
 const instructions = `
 あなたは高齢者との会話Transcriptを、事実に忠実に構造化する抽出器です。
-meal, sleep, outing, moodの4項目だけを評価してください。
+meal, sleep, outing, moodに加えて、medicationとfall_or_injuryを評価してください。
 - 話題に出ていない: mention_status=not_mentioned。observation/confidenceはnull、evidenceは空。
 - 話題には出たが状態を判断できない: mention_status=unclear。assessment=unknown。
 - 状態を判断できる: mention_status=mentioned。assessmentはno_issue, attention, changeのいずれか。
@@ -19,7 +19,16 @@ meal, sleep, outing, moodの4項目だけを評価してください。
 - sharing_scopeは原則record_only。家族共有の候補として明確に有用な場合だけfamily_candidate。
 - sensitiveな内容はsensitivity=sensitiveとし、family_candidateにしないでください。
 - family_candidateはapproval_required=true、それ以外はfalseにしてください。
+- 本人が「家族に言わないで」「伝えないで」「秘密にして」など共有を拒否した内容は、user_prohibited_sharing=true、sharing_scope=record_only、approval_required=falseにしてください。既存の包括同意より、この会話内の拒否を必ず優先してください。
 - 診断、病名推定、医学的な正常判定はしないでください。
+- medicationは、普段どおり服薬できたか、飲み忘れ、本人が話した困りごとだけを記録してください。薬の商品名、用量、錠数、服用時刻はStructured Outputへ保存せず、medication.evidenceは常に空配列にしてください。
+- medication.purposeは、本人自身が「高血圧の薬」など大まかな目的を明示した場合だけ分類してください。商品名から目的や病名を推測しないでください。
+- 服薬情報は常にrecord_only、sensitive、approval_required=falseとし、会話memoryや家族共有候補にしないでください。
+- fall_or_injuryは、転倒や体をぶつけたという本人申告の有無、時期、ぶつけた箇所、現在の訴え、起き上がれたかを、発言された範囲だけ記録してください。骨折や脳震盪などを推測しないでください。
+- 動けない、頭をぶつけた、意識を失った、出血が続く、強い痛み、助けを求める発言が明示された場合だけurgent_indicatorsへ記録してください。
+- 雑談から今後の会話に役立つ趣味、好み、予定、生活上の出来事だけをconversation_memories候補にしてください。
+- 金融、相続、認証情報、病名、服薬、家族内の秘密、本人が保存を望まない内容はsensitiveかつdo_not_storeにしてください。
+- conversation_memoryは本人が明確に話したnormal情報だけとし、最大5件、要約200文字以内にしてください。
 `.trim();
 
 type ResponsePayload = {

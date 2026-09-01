@@ -1,7 +1,7 @@
 import formbody from "@fastify/formbody";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
 import type { CallCompletedV1 } from "../../../packages/contracts/src/call-completed-v1.js";
@@ -41,22 +41,21 @@ export async function buildVoiceGateway(
   const app = Fastify({ logger: false });
   const sessions = options.sessions ?? new CallSessionRegistry();
   const logger = options.logger ?? new ConsoleSafeLogger();
-  const providerFactory =
-    options.providerFactory ??
-    (() =>
-      new OpenAiRealtimeProvider({
-        apiKey: config.openAiApiKey,
-        model: config.openAiRealtimeModel,
-        voice: config.openAiRealtimeVoice,
-        transcriptionModel: config.openAiTranscriptionModel,
-      }));
+  const safeFallbackAudioBase64 = config.safeFallbackAudioPath
+    ? (await readFile(resolve(process.cwd(), config.safeFallbackAudioPath))).toString("base64")
+    : undefined;
+  const emergencyGuidanceAudioBase64 = config.emergencyGuidanceAudioPath
+    ? (await readFile(resolve(process.cwd(), config.emergencyGuidanceAudioPath))).toString("base64")
+    : undefined;
 
   let ownedStore: AnalysisStore | undefined;
   let store = options.analysisStore;
-  if (!store && (config.familyJwtSecret || config.phoneIdentityHmacSecret || config.autoAnalyzeTranscripts)) {
+  if (!store && (config.familyJwtSecret || config.familyJwtPublicKey || config.phoneIdentityHmacSecret || config.autoAnalyzeTranscripts)) {
     const databasePath = resolve(process.cwd(), config.databasePath);
     await mkdir(dirname(databasePath), { recursive: true });
-    store = new AnalysisStore(databasePath);
+    store = new AnalysisStore(databasePath, {
+      ...(config.dataEncryptionKey ? { encryptionKey: config.dataEncryptionKey } : {}),
+    });
     ownedStore = store;
   }
   const identitySecret = config.phoneIdentityHmacSecret;
@@ -67,6 +66,16 @@ export async function buildVoiceGateway(
       )
       : undefined
   );
+  const providerFactory = options.providerFactory ?? ((context?: { familyId?: string; subjectId?: string }) => {
+    const conversationContext = context?.familyId && context.subjectId && store
+      ? store.buildNextCallContext(context.familyId, context.subjectId, 5)
+      : undefined;
+    return new OpenAiRealtimeProvider({
+      apiKey: config.openAiApiKey, model: config.openAiRealtimeModel,
+      voice: config.openAiRealtimeVoice, transcriptionModel: config.openAiTranscriptionModel,
+      ...(conversationContext ? { conversationContext } : {}),
+    });
+  });
   if (config.autoAnalyzeTranscripts && (!store || !identityResolver)) {
     throw new Error("automatic transcript analysis requires a database and phone identity mapping");
   }
@@ -98,13 +107,15 @@ export async function buildVoiceGateway(
     ...(identityResolver ? { identityResolver } : {}),
   });
 
-  if (config.familyJwtSecret && store) {
+  if ((config.familyJwtPublicKey || config.familyJwtSecret) && store) {
     await registerFamilyApi(app, {
       store,
       jwt: {
-        secret: config.familyJwtSecret,
         issuer: config.familyJwtIssuer,
         audience: config.familyJwtAudience,
+        ...(config.familyJwtPublicKey
+          ? { publicKey: config.familyJwtPublicKey }
+          : { secret: config.familyJwtSecret! }),
       },
     });
   }
@@ -143,6 +154,15 @@ export async function buildVoiceGateway(
         maxCallDurationMs: config.maxCallDurationMs,
         onCompleted: options.onCallCompleted ?? (() => undefined),
         onTranscriptReady: transcriptHandler,
+        ...(safeFallbackAudioBase64 ? { safeFallbackAudioBase64 } : {}),
+        ...(emergencyGuidanceAudioBase64 ? { emergencyGuidanceAudioBase64 } : {}),
+        ...(store ? { onSafetyAlert: (alert: { callSessionId: string; familyId?: string; subjectId?: string; flag: { category: string; evidence_text: string } }) => {
+          if (!alert.familyId || !alert.subjectId) return;
+          store?.recordHumanReviewCase({
+            callId: alert.callSessionId, familyId: alert.familyId, subjectId: alert.subjectId,
+            category: alert.flag.category, evidence: alert.flag.evidence_text,
+          });
+        } } : {}),
       });
       socket.on("message", (data) => {
         void bridge.handleMessage(data.toString());

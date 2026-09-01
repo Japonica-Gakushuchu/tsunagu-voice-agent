@@ -17,4 +17,4 @@ export interface RealtimeProviderSession {
   close(): void;
 }
 
-export type RealtimeProviderFactory = () => RealtimeProviderSession;
+export type RealtimeProviderFactory = (context?: { familyId?: string; subjectId?: string }) => RealtimeProviderSession;

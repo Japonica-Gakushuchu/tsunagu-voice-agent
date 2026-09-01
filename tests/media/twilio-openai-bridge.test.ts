@@ -188,7 +188,7 @@ describe("TwilioOpenAiBridge", () => {
     const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
     const bridge = new TwilioOpenAiBridge({
       socket, sessions, providerFactory: () => provider, logger,
-      maxCallDurationMs: 180_000, onCompleted: vi.fn(),
+      maxCallDurationMs: 180_000, onCompleted: vi.fn(), safeFallbackAudioBase64: "approved-safe-audio",
     });
     await bridge.handleMessage(JSON.stringify({
       event: "start", streamSid: "MZtest",
@@ -199,6 +199,9 @@ describe("TwilioOpenAiBridge", () => {
     provider.emit({ type: "response_finished" });
 
     expect(socket.sent.some((message) => message.includes("unsafe-base64-audio"))).toBe(false);
+    expect(socket.sent.map((message) => JSON.parse(message))).toContainEqual({
+      event: "media", streamSid: "MZtest", media: { payload: "approved-safe-audio" },
+    });
     expect(logger.error).toHaveBeenCalledWith("assistant_output_blocked", {
       callSessionId: session.id, reason: "diagnosis_or_cognitive_inference",
     });
@@ -227,6 +230,30 @@ describe("TwilioOpenAiBridge", () => {
     expect(socket.sent.map((message) => JSON.parse(message))).toContainEqual({
       event: "media", streamSid: "MZtest", media: { payload: "phrase-audio" },
     });
+    bridge.handleSocketClosed();
+  });
+
+  it("plays fixed guidance and creates an internal alert for urgent user speech", async () => {
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions, { familyId: "family-1", subjectId: "senior-1" });
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const onSafetyAlert = vi.fn();
+    const bridge = new TwilioOpenAiBridge({
+      socket, sessions, providerFactory: () => provider, logger: silentLogger,
+      maxCallDurationMs: 180_000, onCompleted: vi.fn(),
+      emergencyGuidanceAudioBase64: "approved-emergency-guidance", onSafetyAlert,
+    });
+    await bridge.handleMessage(JSON.stringify({
+      event: "start", streamSid: "MZtest",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+    provider.emit({ type: "transcript_turn", speaker: "user", text: "胸が苦しいです" });
+    expect(onSafetyAlert).toHaveBeenCalledWith(expect.objectContaining({
+      callSessionId: session.id, familyId: "family-1", subjectId: "senior-1",
+      flag: expect.objectContaining({ category: "chest_pain_or_breathing_complaint" }),
+    }));
+    expect(socket.sent.some((message) => message.includes("approved-emergency-guidance"))).toBe(true);
     bridge.handleSocketClosed();
   });
 

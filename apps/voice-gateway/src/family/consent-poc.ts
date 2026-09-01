@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { resolve } from "node:path";
-import { AnalysisStore } from "../analysis/analysis-store.js";
+import { createAnalysisStoreFromEnvironment } from "../analysis/analysis-store.js";
 import type { FamilyTopic } from "./projection-policy.js";
 
 function option(name: string): string | undefined {
@@ -17,7 +17,7 @@ const allowed = new Set<FamilyTopic>(["meal", "sleep", "outing", "mood"]);
 if (!familyId || !subjectId || !topic || !allowed.has(topic as FamilyTopic) || !["grant", "revoke"].includes(action ?? "")) {
   throw new Error("--family-id, --subject-id, --topic meal|sleep|outing|mood, --action grant|revoke are required");
 }
-const store = new AnalysisStore(resolve(process.cwd(), process.env.DATABASE_PATH ?? "data/tsunagu.db"));
+const store = createAnalysisStoreFromEnvironment(resolve(process.cwd(), process.env.DATABASE_PATH ?? "data/tsunagu.db"));
 try {
   store.setFamilyTopicConsent({
     familyId, subjectId, topic: topic as FamilyTopic,

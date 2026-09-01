@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { AnalysisStore } from "./analysis-store.js";
+import { createAnalysisStoreFromEnvironment } from "./analysis-store.js";
 import { analyzeStructuredTranscript } from "./structured-output-analyzer.js";
 
 function option(name: string): string | undefined {
@@ -27,7 +27,7 @@ const analysis = await analyzeStructuredTranscript({
 });
 const databasePath = resolve(process.cwd(), process.env.DATABASE_PATH ?? "data/tsunagu.db");
 await mkdir(dirname(databasePath), { recursive: true });
-const store = new AnalysisStore(databasePath);
+const store = createAnalysisStoreFromEnvironment(databasePath);
 try {
   store.registerFamilyMember({ familyId, personId: subjectId, role: "senior" });
   store.saveStructured({ callId, familyId, subjectId, transcript, analysis });

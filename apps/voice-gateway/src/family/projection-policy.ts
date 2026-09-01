@@ -10,11 +10,18 @@ export type FamilyTopic = "meal" | "sleep" | "outing" | "mood";
 
 function shareable(item: StructuredObservationV1): item is Extract<StructuredObservationV1, { mention_status: "mentioned" }> {
   return item.mention_status === "mentioned" &&
+    item.privacy.user_prohibited_sharing !== true &&
     item.privacy.sharing_scope === "family_candidate" &&
     item.privacy.sensitivity === "normal" &&
     item.privacy.approval_required &&
     item.evidence.length > 0 &&
     isSafeFamilyText(item.observation);
+}
+
+const explicitNoShare = /(?:家族|息子|娘|子ども|子供|みんな|誰にも)?(?:に(?:は|も)?)?(?:言わ|話さ|伝え|知らせ|共有し)(?:ないで|んといて|ないでね|ないでください)|(?:内緒|秘密)(?:にして|にしといて|でお願い)/u;
+
+export function containsExplicitNoShare(text: string): boolean {
+  return explicitNoShare.test(text.normalize("NFKC"));
 }
 
 const prohibitedFamilyText = /(?:口座番号|銀行口座|カード番号|暗証番号|パスワード|認証コード|秘密鍵|マイナンバー|認知症|うつ病|癌|がん|診断|病名|に違いない)/i;
@@ -26,9 +33,15 @@ export function isSafeFamilyText(text: string): boolean {
 export function createFamilyProjection(
   analysis: PostCallAnalysisV1,
   approvedTopics: ReadonlySet<FamilyTopic>,
+  sourceTranscript?: string,
 ): FamilyProjectionV1 {
   const topics: FamilyTopic[] = ["meal", "sleep", "outing", "mood"];
-  const allowed = topics.filter((topic) => approvedTopics.has(topic) && shareable(analysis[topic]));
+  const conversationProhibitsSharing = sourceTranscript ? containsExplicitNoShare(sourceTranscript) : false;
+  const allowed = conversationProhibitsSharing ? [] : topics.filter((topic) => {
+    const item = analysis[topic];
+    const evidenceProhibitsSharing = item.evidence.some((entry) => entry.speaker === "user" && containsExplicitNoShare(entry.text));
+    return approvedTopics.has(topic) && shareable(item) && !evidenceProhibitsSharing;
+  });
   if (allowed.length === 0) {
     return familyProjectionV1Schema.parse({
       schema_version: "family_projection.v1",
@@ -58,6 +71,7 @@ export function createFamilyProjection(
 export function createFamilyProjectionFromTranscriptAnalysis(
   analysis: TranscriptAnalysis,
   approvedTopics: ReadonlySet<FamilyTopic>,
+  sourceTranscript?: string,
 ): FamilyProjectionV1 {
   const topics: FamilyTopic[] = ["meal", "sleep", "outing", "mood"];
   const structured = Object.fromEntries(topics.map((topic) => {
@@ -86,5 +100,5 @@ export function createFamilyProjectionFromTranscriptAnalysis(
   return createFamilyProjection({
     schema_version: "post_call_analysis.v1",
     ...structured,
-  } as PostCallAnalysisV1, approvedTopics);
+  } as PostCallAnalysisV1, approvedTopics, sourceTranscript);
 }

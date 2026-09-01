@@ -3,7 +3,7 @@ import {
   familyProjectionV1Schema,
   postCallAnalysisV1Schema,
 } from "../../packages/contracts/src/post-call-analysis-v1.js";
-import { createFamilyProjection } from "../../apps/voice-gateway/src/family/projection-policy.js";
+import { containsExplicitNoShare, createFamilyProjection } from "../../apps/voice-gateway/src/family/projection-policy.js";
 
 const notMentioned = {
   mention_status: "not_mentioned" as const,
@@ -19,6 +19,21 @@ const notMentioned = {
 };
 
 describe("post-call analysis and family projection", () => {
+  it("blocks family projection when the senior explicitly says not to share", () => {
+    expect(containsExplicitNoShare("このことは家族には伝えないでください")).toBe(true);
+    const mentioned = {
+      mention_status: "mentioned" as const, assessment: "no_issue" as const,
+      observation: "昨夜はよく眠れた", confidence: 0.9,
+      evidence: [{ speaker: "user" as const, text: "昨夜はよく眠れた" }],
+      privacy: { sharing_scope: "family_candidate" as const, sensitivity: "normal" as const, approval_required: true },
+    };
+    const projection = createFamilyProjection({
+      schema_version: "post_call_analysis.v1", meal: notMentioned, sleep: mentioned,
+      outing: notMentioned, mood: notMentioned,
+    }, new Set(["sleep"]), "昨夜はよく眠れた。このことは家族には伝えないでください");
+    expect(projection.overall_status).toBe("insufficient_information");
+    expect(projection.family_summary).toBeNull();
+  });
   it("distinguishes not mentioned from unclear", () => {
     const unclear = {
       mention_status: "unclear" as const,

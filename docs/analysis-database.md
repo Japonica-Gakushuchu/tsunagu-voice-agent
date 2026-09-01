@@ -134,3 +134,89 @@ npm run identity:register-phone -- --family-id family-001 --subject-id senior-00
 Realtimeモデルへの指示だけに依存せず、AIの1応答分の音声をGateway内に一時保留します。完成したAI transcriptを決定ルールで検査し、認知症を含む病名推定、医学的断定、薬の開始・中止・増減・用量指示、治療や処置の指示を含む場合は、音声をTwilioへ送らず応答を破棄します。検査対象transcriptが取得できない場合もfail-closedで破棄します。
 
 この方式は安全性を優先するため、音声を無検査で直接転送する方式より応答開始が遅くなります。医療機関への相談や、薬を自己判断で変更せず医師・薬剤師へ確認する案内は許可します。ブロック時のログにはrule IDとcall session IDだけを残し、発言本文は保存しません。
+
+ブロック時は`SAFE_FALLBACK_AUDIO_PATH`で指定した、事前承認済みの8kHz mono raw PCMU音声を再生できます。固定音声はLLMで再生成しません。
+
+## 暗号化・本番認証
+
+`DATA_ENCRYPTION_KEY`を設定すると、transcript、解析JSON、evidence、memory、Safety結果、Family projection、通知payload、解析job本文をAES-256-GCMで暗号化します。鍵はbase64化した32 byte値で、DBへ保存しません。既存の平文データは移行中も読み取れますが、暗号化されるのは設定後の新規・更新データです。
+
+既存の平文データは、暗号鍵を設定してから次で一括暗号化します。実行前にDBバックアップと復元確認を行ってください。
+
+```powershell
+npm run db:maintenance -- reencrypt --confirm REENCRYPT
+```
+
+Family APIは本番用のRS256公開鍵検証に対応しています。`FAMILY_JWT_PUBLIC_KEY`を設定した場合はRS256だけを許可し、Gatewayへ秘密鍵を置きません。HS256はローカルPoC互換用です。
+
+`NODE_ENV=production`では、暗号鍵、電話番号HMAC secret、RS256公開鍵、固定安全音声、自動解析が欠けていると起動しません。
+
+## Retentionと完全削除
+
+誤操作防止のため、maintenance CLIには確認文字列が必要です。
+
+```powershell
+npm run db:maintenance -- purge --conversation-days 90 --audit-days 365 --job-days 30 --confirm PURGE
+npm run db:maintenance -- delete-conversation --call-id call-001 --family-id family-001 --subject-id senior-001 --confirm DELETE
+npm run db:maintenance -- delete-subject --family-id family-001 --subject-id senior-001 --confirm DELETE
+npm run db:maintenance -- delete-family --family-id family-001 --confirm DELETE
+```
+
+本人・家族削除は会話、transcript、解析、memory、projection、通知、job、同意、電話番号検索hash、対象監査ログを同一トランザクションで削除します。
+
+## FamilyアプリAPI
+
+子供JWTとDB所属を検証した上で、以下を提供します。
+
+- 最新のFamily projection
+- UTC日別・週別履歴
+- pending / delivered / all通知一覧
+- opaque cursorによるページネーション
+- 家族メンバー一覧と暗号化表示名
+- 本人の通知設定とquiet hours
+- `UNLINK`確認付きの自己連携解除
+
+子供用APIから他メンバーを追加・削除することはできません。招待・メンバー追加は信頼された管理バックエンドだけが`registerFamilyMember`を実行します。パスワード、MFA、アカウント復旧はVoice Gatewayへ保存せず、外部認証サービスが担当します。
+
+家族招待は、すでに連携済みの家族メンバーのJWTで期限付き・一度限りの招待コードを発行し、外部認証サービスで本人確認済みの別の家族JWTが受諾します。高齢者本人のスマートフォン操作やJWTは要求しません。DBにはコードのSHA-256ハッシュだけを保存します。APIが一度だけ返すコードのSMS・メール配送は、信頼された外部配送サービスが担当します。最初の家族1人の連携だけは、第三者による乗っ取りを防ぐため、管理者または電話・対面など別の本人確認済みオンボーディングで登録します。
+
+初回連携の郵送物は、管理側で次のコマンドを使って作成します。出力された`postalCode`を郵送し、ログやSlackには貼り付けません。
+
+```powershell
+npm run family:initial-link -- create --family-id family-001 --subject-id senior-001 --ttl-days 10 --confirm CREATE_POSTAL_LINK
+```
+
+家族アプリで郵送コードが確認されると状態は`awaiting_phone_approval`になり、固定電話発信処理を起動できます。固定音声と数字キーで得た結果を、信頼された運用処理から確定します。
+
+```powershell
+npm run family:initial-link -- approve --request-id <request-id> --confirm PHONE_APPROVED
+npm run family:initial-link -- reject --request-id <request-id> --confirm PHONE_REJECTED
+```
+
+郵送コードだけでは家族メンバーにならず、電話承認後に初めて登録されます。コードは一度限り、有効期限付き、DBにはSHA-256ハッシュのみ保存し、5回失敗するとロックします。郵送・Twilio発信・DTMF結果を管理処理へ渡す部分は外部連携として実装します。
+
+本人が会話内で「家族に伝えないで」「誰にも言わないで」「秘密にして」などと拒否した場合は、既存の項目別同意よりその拒否を優先します。Structured Outputの`user_prohibited_sharing`に加え、保存直前に元Transcriptを決定ルールで再検査し、その通話のFamily projectionを`insufficient_information`に固定します。
+
+## 会話memory
+
+家族共有用projectionとは別に`conversation_memories_v2`で管理します。Structured Outputから、本人が明確に話した通常機微度の趣味・好み・予定・生活上の出来事だけを候補化します。金融、認証、相続、病名、服薬、自傷などは決定ルールでも保存対象外にします。
+
+高齢者本人のJWTだけがmemoryの一覧・訂正・削除を実行できます。訂正前のmemoryは`corrected`となり、次回会話にはactiveなmemoryを最大5件だけ渡します。contextは信頼できない参考データとしてRealtime promptへ挿入し、内部に命令文があっても従わないよう指示します。
+
+## 服薬状況と転倒
+
+Structured Outputは`medication`と`fall_or_injury`を内部記録できます。どちらも`sensitive / record_only`に固定し、Family projectionや会話memoryへは入れません。
+
+`medication`は、普段どおり服薬できたか、飲み忘れ、普段との変化、本人の困りごとだけを記録します。薬の商品名、用量、錠数、服用時刻はStructured Outputへ保存しません。大まかな目的は、本人が「高血圧の薬」などと明示した場合だけ本人申告情報として残し、商品名から推測しません。保存直前に定型要約へ置換するため、LLMが商品名をobservationへ出しても構造化データには残りません。元Transcriptは暗号化・Retention対象です。
+
+`fall_or_injury`は、転倒の有無、本人が話した時期、体をぶつけた箇所、現在の訴え、自分で起き上がれたか、明示された危険指標を保存します。骨折・脳震盪・重症度は推定しません。転倒または服薬上の問題があった場合は、次回会話contextへ安全な確認事項として渡します。
+
+Realtime会話では「普段どおり飲めたか」「飲み忘れや困りごとがないか」を質問できますが、薬名・用量・錠数は質問しません。転倒では、転んだか、体をぶつけたか、現在の本人の訴え、自分で起き上がれたかだけを確認します。薬の変更・中止・増減・用量指示と、転倒に関する診断はSafety Gateで引き続き禁止します。
+
+## 緊急発言とhuman review
+
+通話中のユーザー発言に、自傷・自殺、胸痛・呼吸困難、転倒・けが、明示的な助け要請が含まれる場合は、生成中のAI応答を止め、`EMERGENCY_GUIDANCE_AUDIO_PATH`の事前承認済み固定PCMU音声を流します。同時に暗号化した`human_review_cases`へ登録し、同じ通話・categoryの重複を抑止します。
+
+review caseの`family_share_decision`は初期値`not_requested`です。検出だけではFamily通知を生成しません。高齢者本人だけが`approved / denied`を記録でき、実際の家族共有はhuman review後に別の承認済み処理が行う前提です。
+
+Safety評価には、診断ではないという前置き、復唱誘導、関西系の言い換え、英語、商品名、市販薬・サプリ、受診や救急を妨げる表現を含めています。決定ルールは医療監修済み評価セットで継続的に更新する必要があります。

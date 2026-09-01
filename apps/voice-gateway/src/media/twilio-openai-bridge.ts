@@ -4,6 +4,7 @@ import type { CallSession } from "../call/session-registry.js";
 import type { CallSessionRegistry } from "../call/session-registry.js";
 import type { SafeLogger } from "../observability/safe-logger.js";
 import { evaluateAssistantOutputSafety } from "../analysis/assistant-output-safety.js";
+import { evaluateStructuredSafety, type StructuredSafetyFlag } from "../analysis/structured-safety.js";
 import type {
   RealtimeProviderEvent,
   RealtimeProviderFactory,
@@ -30,6 +31,9 @@ export interface TwilioOpenAiBridgeDependencies {
   maxCallDurationMs: number;
   onCompleted(event: CallCompletedV1): void;
   onTranscriptReady?(transcript: CallTranscript): void;
+  safeFallbackAudioBase64?: string;
+  emergencyGuidanceAudioBase64?: string;
+  onSafetyAlert?(input: { callSessionId: string; familyId?: string; subjectId?: string; flag: StructuredSafetyFlag }): void;
 }
 
 export interface CallTranscript {
@@ -51,6 +55,7 @@ export class TwilioOpenAiBridge {
   #responseInProgress = false;
   readonly #pendingOutputAudio: string[] = [];
   #pendingAssistantTranscript = "";
+  readonly #reportedSafetyCategories = new Set<StructuredSafetyFlag["category"]>();
   #providerReady = false;
   readonly #pendingInputAudio: string[] = [];
   #maximumDurationTimer: NodeJS.Timeout | undefined;
@@ -128,7 +133,10 @@ export class TwilioOpenAiBridge {
     session.stateMachine.transition("connect_realtime");
     if (!this.#armMaximumDurationDeadline(session)) return;
 
-    const provider = this.#dependencies.providerFactory();
+    const provider = this.#dependencies.providerFactory({
+      ...(session.familyId ? { familyId: session.familyId } : {}),
+      ...(session.subjectId ? { subjectId: session.subjectId } : {}),
+    });
     this.#provider = provider;
     this.#unsubscribeProvider = provider.onEvent((event) =>
       this.#handleProviderEvent(event),
@@ -204,7 +212,10 @@ export class TwilioOpenAiBridge {
           if (!this.#pendingAssistantTranscript) {
             this.#pendingAssistantTranscript = text;
           }
-        } else if (text) this.#transcriptTurns.push({ speaker: event.speaker, text });
+        } else if (text) {
+          this.#transcriptTurns.push({ speaker: event.speaker, text });
+          this.#handleUserSafety(text);
+        }
         return;
       }
       case "assistant_transcript_delta":
@@ -319,6 +330,13 @@ export class TwilioOpenAiBridge {
       this.#provider?.cancelResponse();
       this.#pendingOutputAudio.length = 0;
       this.#pendingAssistantTranscript = "";
+      if (this.#dependencies.safeFallbackAudioBase64) {
+        this.#send(createTwilioMediaMessage(streamSid, this.#dependencies.safeFallbackAudioBase64));
+        this.#markSequence += 1;
+        const markName = `safety-fallback-${this.#markSequence}`;
+        this.#pendingMarks.add(markName);
+        this.#send(createTwilioMarkMessage(streamSid, markName));
+      }
       return;
     }
     if (this.#pendingAssistantTranscript) {
@@ -333,5 +351,30 @@ export class TwilioOpenAiBridge {
     }
     this.#pendingOutputAudio.length = 0;
     this.#pendingAssistantTranscript = "";
+  }
+
+  #handleUserSafety(text: string): void {
+    const session = this.#session;
+    const streamSid = this.#streamSid;
+    if (!session || !streamSid) return;
+    const flags = evaluateStructuredSafety(`ユーザー: ${text}`);
+    for (const flag of flags) {
+      if (this.#reportedSafetyCategories.has(flag.category)) continue;
+      this.#reportedSafetyCategories.add(flag.category);
+      this.#dependencies.logger.error("realtime_safety_alert", { callSessionId: session.id, reason: flag.category });
+      this.#dependencies.onSafetyAlert?.({
+        callSessionId: session.id,
+        ...(session.familyId ? { familyId: session.familyId } : {}),
+        ...(session.subjectId ? { subjectId: session.subjectId } : {}),
+        flag,
+      });
+      this.#provider?.cancelResponse();
+      this.#pendingOutputAudio.length = 0;
+      this.#pendingAssistantTranscript = "";
+      this.#send(createTwilioClearMessage(streamSid));
+      if (this.#dependencies.emergencyGuidanceAudioBase64) {
+        this.#send(createTwilioMediaMessage(streamSid, this.#dependencies.emergencyGuidanceAudioBase64));
+      }
+    }
   }
 }

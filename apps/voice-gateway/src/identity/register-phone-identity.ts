@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { resolve } from "node:path";
-import { AnalysisStore } from "../analysis/analysis-store.js";
+import { createAnalysisStoreFromEnvironment } from "../analysis/analysis-store.js";
 import { createPhoneLookupHash } from "./phone-identity.js";
 
 function option(name: string): string | undefined {
@@ -19,7 +19,7 @@ if (!familyId || !subjectId || !phoneNumber) {
 if (!secret) throw new Error("PHONE_IDENTITY_HMAC_SECRET is required");
 
 const lookupHash = createPhoneLookupHash(phoneNumber, secret);
-const store = new AnalysisStore(resolve(process.cwd(), process.env.DATABASE_PATH ?? "data/tsunagu.db"));
+const store = createAnalysisStoreFromEnvironment(resolve(process.cwd(), process.env.DATABASE_PATH ?? "data/tsunagu.db"));
 try {
   store.registerInboundIdentity({ provider: "twilio", lookupHash, familyId, subjectId });
 } finally {

@@ -4,7 +4,8 @@ import { mkdir, readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 
 import type { TranscriptAnalysis } from "./analysis-schema.js";
-import { AnalysisStore } from "./analysis-store.js";
+import { createAnalysisStoreFromEnvironment } from "./analysis-store.js";
+import type { AnalysisStore } from "./analysis-store.js";
 import {
   analyzeTranscript,
   TranscriptAnalysisError,
@@ -454,7 +455,7 @@ async function main(): Promise<void> {
       : SAMPLE_TRANSCRIPT;
     const resolvedDatabasePath = resolve(process.cwd(), cli.databasePath);
     await mkdir(resolve(resolvedDatabasePath, ".."), { recursive: true });
-    store = new AnalysisStore(resolvedDatabasePath);
+    store = createAnalysisStoreFromEnvironment(resolvedDatabasePath);
     store.registerFamilyMember({
       familyId: cli.familyId,
       personId: cli.subjectId,

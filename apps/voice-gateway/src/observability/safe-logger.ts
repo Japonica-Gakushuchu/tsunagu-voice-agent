@@ -8,6 +8,7 @@ export type SafeLogEvent =
   | "call_analysis_saved"
   | "call_analysis_failed"
   | "assistant_output_blocked"
+  | "realtime_safety_alert"
   | "gateway_started";
 
 export interface SafeLogFields {
@@ -29,8 +30,15 @@ export interface SafeLogFields {
     | "medical_certainty"
     | "medication_instruction"
     | "treatment_instruction"
+    | "medical_product_recommendation"
+    | "care_discouragement"
+    | "unsupported_reassurance"
     | "missing_transcript"
-    | "output_too_large";
+    | "output_too_large"
+    | "fall_or_injury"
+    | "chest_pain_or_breathing_complaint"
+    | "explicit_help_request"
+    | "self_harm_or_suicide";
 }
 
 export interface SafeLogger {
