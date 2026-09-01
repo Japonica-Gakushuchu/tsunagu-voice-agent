@@ -4,8 +4,8 @@ export type RealtimeProviderEvent =
   | { type: "transcript_turn"; speaker: "user" | "assistant"; text: string }
   | { type: "input_speech_started" }
   | { type: "response_finished" }
-  | { type: "provider_error" }
-  | { type: "provider_disconnected" };
+  | { type: "provider_error"; errorType?: string; code?: string; message?: string }
+  | { type: "provider_disconnected"; code?: number; reason?: string };
 
 export type RealtimeProviderEventListener = (event: RealtimeProviderEvent) => void;
 

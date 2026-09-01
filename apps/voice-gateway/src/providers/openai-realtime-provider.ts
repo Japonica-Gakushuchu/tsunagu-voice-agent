@@ -11,6 +11,8 @@ export interface OpenAiRealtimeProviderConfig {
   model: string;
   voice: string;
   transcriptionModel: string;
+  inputAudioFormat?: "audio/pcmu" | "pcm16";
+  outputAudioFormat?: "audio/pcmu" | "pcm16";
 }
 
 const SYSTEM_INSTRUCTIONS = `
@@ -28,6 +30,11 @@ type OpenAiServerEvent = {
   type?: unknown;
   delta?: unknown;
   transcript?: unknown;
+  error?: {
+    type?: unknown;
+    code?: unknown;
+    message?: unknown;
+  };
 };
 
 export class OpenAiRealtimeProvider implements RealtimeProviderSession {
@@ -55,32 +62,46 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
 
       socket.once("error", handleInitialError);
       socket.once("open", () => {
+        console.info(JSON.stringify({ event: "openai_realtime_websocket_open", model: this.#config.model }));
         socket.off("error", handleInitialError);
-        socket.on("error", () => this.#emit({ type: "provider_error" }));
+        socket.on("error", (error) => {
+          console.error(JSON.stringify({
+            event: "openai_realtime_websocket_error",
+            message: error.message,
+          }));
+          this.#emit({ type: "provider_error", message: error.message });
+        });
         socket.on("message", (data) => this.#handleMessage(data.toString()));
-        socket.on("close", () => {
+        socket.on("close", (code, reason) => {
+          console.info(JSON.stringify({
+            event: "openai_realtime_websocket_close",
+            code,
+            reason: reason.toString(),
+          }));
           if (!this.#closedIntentionally) {
-            this.#emit({ type: "provider_disconnected" });
+            this.#emit({ type: "provider_disconnected", code, reason: reason.toString() });
           }
         });
         this.#send({
           type: "session.update",
           session: {
             type: "realtime",
-            model: this.#config.model,
             output_modalities: ["audio"],
             audio: {
               input: {
-                format: { type: "audio/pcmu" },
-                transcription: { model: this.#config.transcriptionModel },
+                format: this.#audioFormat(this.#config.inputAudioFormat ?? "pcm16"),
+                transcription: { model: this.#config.transcriptionModel, language: "ja" },
                 turn_detection: {
-                  type: "semantic_vad",
+                  type: "server_vad",
+                  threshold: 0.7,
+                  prefix_padding_ms: 200,
+                  silence_duration_ms: 800,
                   create_response: true,
                   interrupt_response: false,
                 },
               },
               output: {
-                format: { type: "audio/pcmu" },
+                format: this.#audioFormat(this.#config.outputAudioFormat ?? "pcm16"),
                 voice: this.#config.voice,
               },
             },
@@ -93,6 +114,11 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
   }
 
   appendInputAudio(base64Audio: string): void {
+    console.info(JSON.stringify({
+      event: "gateway_openai_audio_append",
+      size: base64Audio.length,
+      readyState: this.#socket?.readyState,
+    }));
     this.#send({ type: "input_audio_buffer.append", audio: base64Audio });
   }
 
@@ -117,8 +143,21 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
 
   #send(event: object): void {
     if (this.#socket?.readyState === WebSocket.OPEN) {
-      this.#socket.send(JSON.stringify(event));
+      const payload = JSON.stringify(event);
+      console.info(JSON.stringify({
+        event: "gateway_openai_send",
+        type: typeof event === "object" && event !== null && "type" in event ? String((event as { type?: unknown }).type) : "unknown",
+        readyState: this.#socket.readyState,
+        payloadBytes: payload.length,
+      }));
+      this.#socket.send(payload);
     }
+  }
+
+  #audioFormat(format: "audio/pcmu" | "pcm16"): object {
+    return format === "audio/pcmu"
+      ? { type: "audio/pcmu" }
+      : { type: "audio/pcm", rate: 24_000 };
   }
 
   #handleMessage(rawMessage: string): void {
@@ -130,7 +169,11 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
       return;
     }
 
+    const eventType = typeof event.type === "string" ? event.type : "unknown";
+    console.info(JSON.stringify({ event: "openai_realtime_event", type: eventType }));
+
     if (event.type === "response.output_audio.delta" && typeof event.delta === "string") {
+      console.info(JSON.stringify({ event: "openai_response_output_audio_delta", type: eventType, deltaLength: event.delta.length }));
       this.#emit({ type: "output_audio", payload: event.delta });
     } else if (event.type === "response.output_audio_transcript.delta" && typeof event.delta === "string") {
       this.#emit({ type: "assistant_transcript_delta", text: event.delta });
@@ -147,9 +190,25 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
     } else if (event.type === "input_audio_buffer.speech_started") {
       this.#emit({ type: "input_speech_started" });
     } else if (event.type === "response.done") {
+      console.info(JSON.stringify({ event: "openai_response_done", type: eventType }));
       this.#emit({ type: "response_finished" });
     } else if (event.type === "error") {
-      this.#emit({ type: "provider_error" });
+      const error = event.error;
+      const errorType = typeof error?.type === "string" ? error.type : undefined;
+      const code = typeof error?.code === "string" ? error.code : undefined;
+      const message = typeof error?.message === "string" ? error.message : undefined;
+      console.error(JSON.stringify({
+        event: "openai_realtime_error",
+        errorType,
+        code,
+        message,
+      }));
+      this.#emit({
+        type: "provider_error",
+        ...(errorType ? { errorType } : {}),
+        ...(code ? { code } : {}),
+        ...(message ? { message } : {}),
+      });
     }
   }
 
