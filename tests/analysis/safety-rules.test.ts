@@ -629,4 +629,32 @@ describe("normalizeAnalysisOutput", () => {
       }),
     ).toEqual({ speaker: "user", text: "鳥を見るのが好き。" });
   });
+
+  it("clears unsupported content when an observation is unknown", () => {
+    expect(normalizeAnalysisOutput({
+      status: "unknown",
+      summary: "根拠のない要約",
+      evidence: [{ speaker: "user", text: "根拠候補" }],
+      conflictingEvidence: true,
+    })).toEqual({
+      status: "unknown",
+      summary: null,
+      evidence: [],
+      conflictingEvidence: false,
+    });
+  });
+
+  it("downgrades a known observation without evidence instead of inventing it", () => {
+    expect(normalizeAnalysisOutput({
+      status: "reported_state",
+      summary: "食事についての要約",
+      evidence: [],
+      conflictingEvidence: false,
+    })).toEqual({
+      status: "unknown",
+      summary: null,
+      evidence: [],
+      conflictingEvidence: false,
+    });
+  });
 });

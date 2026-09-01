@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { ConversationUxMetricsV1 } from "../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import {
   ObservationHandoff,
-  ObservationHandoffError,
 } from "../../apps/voice-gateway/src/observability/observation-handoff.js";
 import { createAnalysisFixture } from "../helpers/analysis-fixture.js";
 
@@ -138,7 +137,32 @@ describe("ObservationHandoff", () => {
       fetchImpl: vi.fn(async () => new Response("sensitive upstream body", { status: 503 })),
     });
 
-    await expect(handoff.send(event)).rejects.toEqual(new ObservationHandoffError());
+    await expect(handoff.send(event)).rejects.toMatchObject({
+      code: "observation_http_error",
+      httpStatus: 503,
+    });
+  });
+
+  it("classifies call-result failures without exposing response content", async () => {
+    const restrictedBody = "restricted call-result body";
+    const handoff = new ObservationHandoff(config, {
+      fetchImpl: vi.fn(async () =>
+        new Response(restrictedBody, { status: 409 })
+      ),
+    });
+
+    const error = await handoff.sendCallResult({
+      callSessionId: event.data.call_session_id,
+      startedAt: "2026-09-01T02:55:00.000Z",
+      endedAt: event.occurred_at,
+      analysis: createAnalysisFixture(),
+    }).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({
+      code: "call_result_http_error",
+      httpStatus: 409,
+    });
+    expect(JSON.stringify(error)).not.toContain(restrictedBody);
   });
 
   it("sends a caller-scoped call result for immediate family home updates", async () => {

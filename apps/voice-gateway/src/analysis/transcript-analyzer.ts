@@ -156,11 +156,34 @@ type OpenAiResponsesPayload = {
 };
 
 export class TranscriptAnalysisError extends Error {
-  constructor(message: string) {
-    super(message);
+  readonly code: TranscriptAnalysisErrorCode;
+  readonly httpStatus: number | undefined;
+  readonly issuePaths: readonly string[] | undefined;
+
+  constructor(
+    code: TranscriptAnalysisErrorCode,
+    options: {
+      httpStatus?: number;
+      issuePaths?: readonly string[];
+    } = {},
+  ) {
+    super(`Transcript analysis failed: ${code}`);
     this.name = "TranscriptAnalysisError";
+    this.code = code;
+    this.httpStatus = options.httpStatus;
+    this.issuePaths = options.issuePaths;
   }
 }
+
+export type TranscriptAnalysisErrorCode =
+  | "empty_transcript"
+  | "missing_api_key"
+  | "request_failed"
+  | "invalid_api_response"
+  | "api_error"
+  | "missing_output_text"
+  | "invalid_json"
+  | "schema_mismatch";
 
 export function applyHistoryComparisons(
   analysis: TranscriptAnalysis,
@@ -534,9 +557,7 @@ function extractOutputText(payload: OpenAiResponsesPayload): string {
   const text = chunks.join("").trim();
 
   if (!text) {
-    throw new TranscriptAnalysisError(
-      "OpenAI response did not contain output_text",
-    );
+    throw new TranscriptAnalysisError("missing_output_text");
   }
 
   return text;
@@ -587,6 +608,28 @@ export function normalizeAnalysisOutput(value: unknown): unknown {
     }
 
     output[key] = normalizeAnalysisOutput(child);
+  }
+
+  if (
+    "status" in input
+    && "summary" in input
+    && "evidence" in input
+    && "conflictingEvidence" in input
+  ) {
+    const evidence = Array.isArray(output.evidence) ? output.evidence : [];
+    const status = output.status;
+    const summary = output.summary;
+    if (
+      status === "unknown"
+      || summary === null
+      || typeof summary !== "string"
+      || evidence.length === 0
+    ) {
+      output.status = "unknown";
+      output.summary = null;
+      output.evidence = [];
+      output.conflictingEvidence = false;
+    }
   }
 
   if (
@@ -733,24 +776,19 @@ export function normalizeAnalysisOutput(value: unknown): unknown {
   return output;
 }
 
-function formatSchemaIssues(
+function schemaIssuePaths(
   issues: Array<{ path: PropertyKey[]; message: string }>,
-): string {
-  return issues
-    .map((issue) => {
-      const path = issue.path.length > 0 ? issue.path.join(".") : "(root)";
-      return `- ${path}: ${issue.message}`;
-    })
-    .join("\n");
+): string[] {
+  return [...new Set(issues.map((issue) =>
+    issue.path.length > 0 ? issue.path.join(".") : "(root)"
+  ))].slice(0, 20);
 }
 
 function parseJsonObject(text: string): unknown {
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw new TranscriptAnalysisError(
-      `OpenAI returned invalid JSON: ${text.slice(0, 300)}`,
-    );
+    throw new TranscriptAnalysisError("invalid_json");
   }
 }
 
@@ -768,11 +806,11 @@ export async function analyzeTranscript(
   const normalizedTranscript = transcript.trim();
 
   if (!normalizedTranscript) {
-    throw new TranscriptAnalysisError("Transcript must not be empty");
+    throw new TranscriptAnalysisError("empty_transcript");
   }
 
   if (!options.apiKey.trim()) {
-    throw new TranscriptAnalysisError("OpenAI API key must not be empty");
+    throw new TranscriptAnalysisError("missing_api_key");
   }
 
   const previousContext = options.previousAnalysis
@@ -807,13 +845,15 @@ export async function analyzeTranscript(
       )
     : null;
 
-  const response = await fetch(OPENAI_RESPONSES_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${options.apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
+  let response: Response;
+  try {
+    response = await fetch(OPENAI_RESPONSES_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${options.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
       model: options.model ?? DEFAULT_ANALYSIS_MODEL,
       store: false,
       instructions: ANALYSIS_INSTRUCTIONS,
@@ -849,18 +889,25 @@ export async function analyzeTranscript(
           strict: false,
         },
       },
-    }),
-  });
+      }),
+    });
+  } catch {
+    throw new TranscriptAnalysisError("request_failed");
+  }
 
-  const rawPayload = (await response.json()) as OpenAiResponsesPayload;
+  let rawPayload: OpenAiResponsesPayload;
+  try {
+    rawPayload = (await response.json()) as OpenAiResponsesPayload;
+  } catch {
+    throw new TranscriptAnalysisError("invalid_api_response", {
+      httpStatus: response.status,
+    });
+  }
 
   if (!response.ok) {
-    const apiMessage =
-      rawPayload.error?.message ?? `HTTP ${response.status}`;
-
-    throw new TranscriptAnalysisError(
-      `OpenAI API request failed: ${apiMessage}`,
-    );
+    throw new TranscriptAnalysisError("api_error", {
+      httpStatus: response.status,
+    });
   }
 
   const outputText = extractOutputText(rawPayload);
@@ -891,11 +938,9 @@ export async function analyzeTranscript(
   const parsed = transcriptAnalysisSchema.safeParse(applicationOwnedJson);
 
   if (!parsed.success) {
-    throw new TranscriptAnalysisError(
-      `Transcript analysis did not match schema:\n${formatSchemaIssues(
-        parsed.error.issues,
-      )}`,
-    );
+    throw new TranscriptAnalysisError("schema_mismatch", {
+      issuePaths: schemaIssuePaths(parsed.error.issues),
+    });
   }
 
   const analysisWithMetadata: TranscriptAnalysis = {

@@ -56,11 +56,26 @@ export type ObservationHandoffConfig = {
 };
 
 export class ObservationHandoffError extends Error {
-  constructor() {
-    super("Observation handoff failed");
+  readonly code: ObservationHandoffErrorCode;
+  readonly httpStatus: number | undefined;
+
+  constructor(
+    code: ObservationHandoffErrorCode = "observation_http_error",
+    options: { httpStatus?: number } = {},
+  ) {
+    super(`Observation handoff failed: ${code}`);
     this.name = "ObservationHandoffError";
+    this.code = code;
+    this.httpStatus = options.httpStatus;
   }
 }
+
+export type ObservationHandoffErrorCode =
+  | "missing_subject"
+  | "observation_request_failed"
+  | "observation_http_error"
+  | "call_result_request_failed"
+  | "call_result_http_error";
 
 export class ObservationHandoff {
   readonly #config: ObservationHandoffConfig;
@@ -171,9 +186,13 @@ export class ObservationHandoff {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch {
-      throw new ObservationHandoffError();
+      throw new ObservationHandoffError("call_result_request_failed");
     }
-    if (!response.ok) throw new ObservationHandoffError();
+    if (!response.ok) {
+      throw new ObservationHandoffError("call_result_http_error", {
+        httpStatus: response.status,
+      });
+    }
   }
 
   async #publish(
@@ -203,15 +222,19 @@ export class ObservationHandoff {
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
       } catch {
-        throw new ObservationHandoffError();
+        throw new ObservationHandoffError("observation_request_failed");
       }
-      if (!response.ok) throw new ObservationHandoffError();
+      if (!response.ok) {
+        throw new ObservationHandoffError("observation_http_error", {
+          httpStatus: response.status,
+        });
+      }
     }));
   }
 
   #subject(subject: SubjectIdentityV1 | undefined): SubjectIdentityV1 {
     const resolved = subject ?? this.#config.defaultIdentity;
-    if (!resolved) throw new ObservationHandoffError();
+    if (!resolved) throw new ObservationHandoffError("missing_subject");
     return resolved;
   }
 

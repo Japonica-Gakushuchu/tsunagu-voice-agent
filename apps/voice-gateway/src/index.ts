@@ -5,9 +5,13 @@ import { dirname, resolve } from "node:path";
 
 import { AnalysisStore } from "./analysis/analysis-store.js";
 import { PostCallAnalysisCoordinator } from "./analysis/post-call-analysis-coordinator.js";
+import { TranscriptAnalysisError } from "./analysis/transcript-analyzer.js";
 import { loadVoiceGatewayConfig } from "./config.js";
 import { ConsoleSafeLogger } from "./observability/safe-logger.js";
-import { ObservationHandoff } from "./observability/observation-handoff.js";
+import {
+  ObservationHandoff,
+  ObservationHandoffError,
+} from "./observability/observation-handoff.js";
 import { buildVoiceGateway } from "./server.js";
 
 async function main(): Promise<void> {
@@ -48,9 +52,27 @@ async function main(): Promise<void> {
           observationCount: result.observationCount,
           analysisStatus: result.status,
         });
-      }).catch(() => {
+      }).catch((error: unknown) => {
         logger.error("post_call_analysis_failed", {
           callSessionId: event.data.call_session_id,
+          analysisErrorCode: error instanceof TranscriptAnalysisError
+            ? error.code
+            : "unknown",
+          ...(error instanceof TranscriptAnalysisError
+              && error.httpStatus !== undefined
+            ? { analysisHttpStatus: error.httpStatus }
+            : {}),
+          ...(error instanceof TranscriptAnalysisError
+              && error.issuePaths !== undefined
+            ? { analysisIssuePaths: error.issuePaths }
+            : {}),
+          ...(error instanceof ObservationHandoffError
+            ? { handoffErrorCode: error.code }
+            : {}),
+          ...(error instanceof ObservationHandoffError
+              && error.httpStatus !== undefined
+            ? { handoffHttpStatus: error.httpStatus }
+            : {}),
         });
       });
     },

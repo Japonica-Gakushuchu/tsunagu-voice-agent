@@ -9,6 +9,8 @@ import type {
   RealtimeResponseStatus,
   RealtimeResponseStatusReason,
 } from "../providers/realtime-provider.js";
+import type { TranscriptAnalysisErrorCode } from "../analysis/transcript-analyzer.js";
+import type { ObservationHandoffErrorCode } from "./observation-handoff.js";
 
 export type SafeLogEvent =
   | "call_state_changed"
@@ -84,6 +86,11 @@ export interface SafeLogFields {
   interruptions?: number;
   observationCount?: number;
   analysisStatus?: "normal" | "attention" | "review_required" | "skipped";
+  analysisErrorCode?: TranscriptAnalysisErrorCode | "unknown";
+  analysisHttpStatus?: number;
+  analysisIssuePaths?: readonly string[];
+  handoffErrorCode?: ObservationHandoffErrorCode;
+  handoffHttpStatus?: number;
   outcome?: "completed" | "failed" | "incomplete";
   providerErrorType?: RealtimeProviderErrorType;
   providerErrorCode?: RealtimeProviderErrorCode;
