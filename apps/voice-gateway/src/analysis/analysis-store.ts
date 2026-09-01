@@ -22,6 +22,10 @@ export type StoredAnalysis = { callId: string; transcript: string; analysis: Tra
 export type FamilyNotification = FamilyNotificationV1;
 export type FamilyRole = "senior" | "child";
 export type InboundIdentity = { familyId: string; subjectId: string };
+export type AnalysisJob = {
+  callId: string; familyId: string; subjectId: string; transcript: string;
+  attemptCount: number; maxAttempts: number;
+};
 export type AuditEvent = {
   id: string;
   eventType: string;
@@ -169,6 +173,24 @@ export class AnalysisStore {
       );
       CREATE INDEX IF NOT EXISTS idx_inbound_identities_subject
         ON inbound_identities(family_id, subject_person_id);
+      CREATE TABLE IF NOT EXISTS analysis_jobs (
+        call_id TEXT PRIMARY KEY,
+        family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+        subject_person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+        transcript_text TEXT,
+        status TEXT NOT NULL CHECK(status IN ('pending','processing','completed','failed')),
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 5,
+        next_attempt_at TEXT NOT NULL,
+        lease_expires_at TEXT,
+        last_error_code TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(family_id, subject_person_id)
+          REFERENCES family_members(family_id, person_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_analysis_jobs_available
+        ON analysis_jobs(status, next_attempt_at, lease_expires_at);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, CURRENT_TIMESTAMP);
@@ -179,6 +201,7 @@ export class AnalysisStore {
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (8, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (9, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (10, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (11, CURRENT_TIMESTAMP);
       DELETE FROM family_notifications
         WHERE json_extract(payload_json, '$.schema_version') IS NULL
            OR json_extract(payload_json, '$.schema_version') != 'family_projection.v1';
@@ -221,6 +244,65 @@ export class AnalysisStore {
     const row = this.#database.prepare(`SELECT family_id,subject_person_id FROM inbound_identities
       WHERE provider=? AND lookup_hash=?`).get(provider, lookupHash) as { family_id: string; subject_person_id: string } | undefined;
     return row ? { familyId: row.family_id, subjectId: row.subject_person_id } : undefined;
+  }
+
+  enqueueAnalysisJob(input: { callId: string; familyId: string; subjectId: string; transcript: string; maxAttempts?: number; createdAt?: string }): void {
+    const transcript = input.transcript.trim();
+    if (!transcript) throw new Error("analysis job transcript must not be empty");
+    const member = this.#database.prepare("SELECT role FROM family_members WHERE family_id=? AND person_id=?")
+      .get(input.familyId, input.subjectId) as { role: string } | undefined;
+    if (member?.role !== "senior") throw new Error("analysis job subject must be the senior member of the family");
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    this.#database.prepare(`INSERT INTO analysis_jobs(call_id,family_id,subject_person_id,transcript_text,status,max_attempts,next_attempt_at,created_at,updated_at)
+      VALUES (?,?,?,?,'pending',?,?,?,?) ON CONFLICT(call_id) DO NOTHING`).run(
+      input.callId, input.familyId, input.subjectId, transcript,
+      input.maxAttempts ?? 5, createdAt, createdAt, createdAt,
+    );
+  }
+
+  claimAnalysisJob(input: { now?: string; leaseMs?: number } = {}): AnalysisJob | undefined {
+    const now = input.now ?? new Date().toISOString();
+    const leaseExpiresAt = new Date(Date.parse(now) + (input.leaseMs ?? 60_000)).toISOString();
+    return this.#database.transaction(() => {
+      const row = this.#database.prepare(`SELECT call_id,family_id,subject_person_id,transcript_text,attempt_count,max_attempts
+        FROM analysis_jobs WHERE transcript_text IS NOT NULL AND attempt_count < max_attempts
+          AND ((status='pending' AND next_attempt_at<=?) OR (status='processing' AND lease_expires_at<=?))
+        ORDER BY next_attempt_at,created_at LIMIT 1`).get(now, now) as {
+          call_id: string; family_id: string; subject_person_id: string; transcript_text: string;
+          attempt_count: number; max_attempts: number;
+        } | undefined;
+      if (!row) return undefined;
+      const changed = this.#database.prepare(`UPDATE analysis_jobs SET status='processing',attempt_count=attempt_count+1,
+        lease_expires_at=?,updated_at=? WHERE call_id=? AND attempt_count=?`).run(
+        leaseExpiresAt, now, row.call_id, row.attempt_count,
+      ).changes;
+      if (changed !== 1) return undefined;
+      return {
+        callId: row.call_id, familyId: row.family_id, subjectId: row.subject_person_id,
+        transcript: row.transcript_text, attemptCount: row.attempt_count + 1, maxAttempts: row.max_attempts,
+      };
+    })();
+  }
+
+  completeAnalysisJob(callId: string, completedAt = new Date().toISOString()): void {
+    this.#database.prepare(`UPDATE analysis_jobs SET status='completed',transcript_text=NULL,lease_expires_at=NULL,
+      last_error_code=NULL,updated_at=? WHERE call_id=? AND status='processing'`).run(completedAt, callId);
+  }
+
+  retryAnalysisJob(job: AnalysisJob, errorCode: string, now = new Date()): void {
+    const exhausted = job.attemptCount >= job.maxAttempts;
+    const delayMs = Math.min(15 * 60_000, 5_000 * 2 ** Math.max(0, job.attemptCount - 1));
+    const nextAttemptAt = new Date(now.getTime() + delayMs).toISOString();
+    this.#database.prepare(`UPDATE analysis_jobs SET status=?,next_attempt_at=?,lease_expires_at=NULL,
+      last_error_code=?,updated_at=? WHERE call_id=? AND status='processing'`).run(
+      exhausted ? "failed" : "pending", nextAttemptAt, errorCode, now.toISOString(), job.callId,
+    );
+  }
+
+  getAnalysisJobStatus(callId: string): { status: string; attemptCount: number; transcriptRetained: boolean; errorCode: string | null } | undefined {
+    const row = this.#database.prepare(`SELECT status,attempt_count,transcript_text,last_error_code FROM analysis_jobs WHERE call_id=?`)
+      .get(callId) as { status: string; attempt_count: number; transcript_text: string | null; last_error_code: string | null } | undefined;
+    return row ? { status: row.status, attemptCount: row.attempt_count, transcriptRetained: row.transcript_text !== null, errorCode: row.last_error_code } : undefined;
   }
 
   setFamilyTopicConsent(input: { familyId: string; subjectId: string; topic: FamilyTopic; granted: boolean; policyVersion: string; occurredAt?: string }): void {

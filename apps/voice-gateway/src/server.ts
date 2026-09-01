@@ -6,7 +6,8 @@ import { dirname, resolve } from "node:path";
 
 import type { CallCompletedV1 } from "../../../packages/contracts/src/call-completed-v1.js";
 import { AnalysisStore } from "./analysis/analysis-store.js";
-import { processCallTranscript, type StructuredTranscriptAnalyzer } from "./analysis/post-call-pipeline.js";
+import { AnalysisJobRunner } from "./analysis/analysis-job-runner.js";
+import type { StructuredTranscriptAnalyzer } from "./analysis/post-call-pipeline.js";
 import { CallSessionRegistry } from "./call/session-registry.js";
 import type { VoiceGatewayConfig } from "./config.js";
 import { registerFamilyApi } from "./family/family-api.js";
@@ -69,16 +70,25 @@ export async function buildVoiceGateway(
   if (config.autoAnalyzeTranscripts && (!store || !identityResolver)) {
     throw new Error("automatic transcript analysis requires a database and phone identity mapping");
   }
+  const jobRunner = config.autoAnalyzeTranscripts && store
+    ? new AnalysisJobRunner({
+      store, apiKey: config.openAiApiKey, model: config.openAiAnalysisModel,
+      ...(options.structuredAnalyzer ? { analyzer: options.structuredAnalyzer } : {}),
+    })
+    : undefined;
+  jobRunner?.start();
   const transcriptHandler = (transcript: CallTranscript): void => {
     options.onTranscriptReady?.(transcript);
     if (!config.autoAnalyzeTranscripts || !store) return;
-    void processCallTranscript({
-      transcript, store, apiKey: config.openAiApiKey, model: config.openAiAnalysisModel,
-      ...(options.structuredAnalyzer ? { analyzer: options.structuredAnalyzer } : {}),
-    }).then(
-      () => logger.info("call_analysis_saved", { callSessionId: transcript.callSessionId }),
-      () => logger.error("call_analysis_failed", { callSessionId: transcript.callSessionId }),
-    );
+    if (!transcript.familyId || !transcript.subjectId) {
+      logger.error("call_analysis_failed", { callSessionId: transcript.callSessionId });
+      return;
+    }
+    store.enqueueAnalysisJob({
+      callId: transcript.callSessionId, familyId: transcript.familyId,
+      subjectId: transcript.subjectId, transcript: transcript.text,
+    });
+    void jobRunner?.runOnce();
   };
 
   await app.register(formbody);
@@ -98,7 +108,10 @@ export async function buildVoiceGateway(
       },
     });
   }
-  app.addHook("onClose", async () => ownedStore?.close());
+  app.addHook("onClose", async () => {
+    await jobRunner?.stop();
+    ownedStore?.close();
+  });
 
   app.get("/health", async () => ({ status: "ok" }));
   app.get(

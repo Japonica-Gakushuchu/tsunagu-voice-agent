@@ -126,3 +126,5 @@ npm run identity:register-phone -- --family-id family-001 --subject-id senior-00
 ```
 
 自動解析を有効にすると、許可リストに含まれていてもDBへ登録されていない発信元は拒否されます。登録済み通話だけが`family_id / subject_id`付きの内部transcriptになり、通話終了後にStructured Output解析とDB保存を行います。公開用`call.completed.v1`にはtranscriptを含めません。
+
+自動解析は`analysis_jobs`へ先に永続化してからWorkerが処理します。処理中のjobにはleaseを設定し、プロセス異常終了後は別Workerが回収できます。一時失敗は指数バックオフで最大5回再試行し、外部APIのエラー本文は保存しません。成功後はjob側の重複transcriptを消去し、Gatewayのgraceful shutdownでは実行中の解析完了を待ってからDBを閉じます。
