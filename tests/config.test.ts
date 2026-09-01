@@ -84,4 +84,28 @@ describe("Voice Gateway conversation configuration", () => {
         "https://family.example.test/api/internal/observations",
     })).toThrowError(new ConfigurationError(["TSUNAGU_OBSERVATION_API_URL"]));
   });
+
+  it("enables post-call analysis only with a complete Observation handoff", () => {
+    const config = loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_OBSERVATION_API_URL:
+        "https://family.example.test/api/internal/observations",
+      TSUNAGU_OBSERVATION_INGEST_KEY: "x".repeat(32),
+      TSUNAGU_FAMILY_ID: "00000000-0000-4000-8000-000000000010",
+      TSUNAGU_PERSON_ID: "00000000-0000-4000-8000-000000000011",
+      TSUNAGU_POST_CALL_ANALYSIS_ENABLED: "true",
+    });
+
+    expect(config.postCallAnalysisEnabled).toBe(true);
+    expect(config.openAiAnalysisModel).toBe("gpt-4.1-mini");
+  });
+
+  it("rejects post-call analysis without an Observation destination", () => {
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_POST_CALL_ANALYSIS_ENABLED: "true",
+    })).toThrowError(
+      new ConfigurationError(["TSUNAGU_POST_CALL_ANALYSIS_ENABLED"]),
+    );
+  });
 });

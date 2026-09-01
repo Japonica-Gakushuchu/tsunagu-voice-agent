@@ -5,6 +5,7 @@ import {
   ObservationHandoff,
   ObservationHandoffError,
 } from "../../apps/voice-gateway/src/observability/observation-handoff.js";
+import { createAnalysisFixture } from "../helpers/analysis-fixture.js";
 
 const event: ConversationUxMetricsV1 = {
   event_id: "00000000-0000-4000-8000-000000000101",
@@ -90,6 +91,40 @@ describe("ObservationHandoff", () => {
 
     await expect(handoff.send(emptyEvent)).resolves.toBe(0);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("publishes analyzed summaries without transcript evidence", async () => {
+    const requests: { init: RequestInit | undefined }[] = [];
+    const handoff = new ObservationHandoff(config, {
+      fetchImpl: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        requests.push({ init });
+        return new Response(null, { status: 201 });
+      }),
+    });
+    const analysis = createAnalysisFixture();
+    analysis.dailyState.meal = {
+      status: "reported_state",
+      summary: "昼食を食べたとの申告がありました",
+      evidence: [{ speaker: "user", text: "秘密を含む元発話" }],
+      conflictingEvidence: false,
+    };
+
+    await expect(handoff.sendAnalysis({
+      callSessionId: event.data.call_session_id,
+      occurredAt: event.occurred_at,
+      analysis,
+    })).resolves.toBe(1);
+
+    const body = JSON.parse(String(requests[0]?.init?.body));
+    expect(body).toMatchObject({
+      event_id: `${event.data.call_session_id}:analysis:meal`,
+      category: "meal",
+      summary: "昼食を食べたとの申告がありました",
+      source: "self_reported",
+    });
+    expect(JSON.stringify(body)).not.toContain("秘密を含む元発話");
+    expect(body).not.toHaveProperty("evidence");
+    expect(body).not.toHaveProperty("transcript");
   });
 
   it("fails without exposing response content", async () => {

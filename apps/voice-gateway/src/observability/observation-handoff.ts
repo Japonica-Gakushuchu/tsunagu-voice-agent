@@ -1,5 +1,6 @@
 import type { ConversationUxMetricsV1 } from "../../../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import type { ConversationGoalCoverage } from "../../../../packages/conversation/src/conversation-goals.js";
+import type { TranscriptAnalysis } from "../analysis/analysis-schema.js";
 
 const REQUEST_TIMEOUT_MS = 5_000;
 
@@ -27,6 +28,25 @@ const OBSERVATION_MAPPINGS: readonly {
     summary: "体調に関する自己申告がありました",
   },
 ];
+
+const ANALYSIS_MAPPINGS: readonly {
+  key: "meal" | "sleep" | "outing" | "activity" | "mood" | "physicalCondition";
+  category: ObservationCategory;
+}[] = [
+  { key: "meal", category: "meal" },
+  { key: "sleep", category: "sleep" },
+  { key: "outing", category: "outing" },
+  { key: "activity", category: "activity" },
+  { key: "mood", category: "mood" },
+  { key: "physicalCondition", category: "physical_condition" },
+];
+
+type PublishableObservation = {
+  eventId: string;
+  category: ObservationCategory;
+  summary: string;
+  observedAt: string;
+};
 
 export type ObservationHandoffConfig = {
   apiUrl: string;
@@ -57,9 +77,39 @@ export class ObservationHandoff {
   async send(event: ConversationUxMetricsV1): Promise<number> {
     const observations = OBSERVATION_MAPPINGS.filter(
       (mapping) => event.data.goal_coverage[mapping.goal],
-    );
+    ).map((mapping) => ({
+      eventId: `${event.data.call_session_id}:${mapping.category}`,
+      category: mapping.category,
+      summary: mapping.summary,
+      observedAt: event.occurred_at,
+    }));
 
-    await Promise.all(observations.map(async (mapping) => {
+    await this.#publish(observations);
+    return observations.length;
+  }
+
+  async sendAnalysis(input: {
+    callSessionId: string;
+    occurredAt: string;
+    analysis: TranscriptAnalysis;
+  }): Promise<number> {
+    const observations = ANALYSIS_MAPPINGS.flatMap((mapping) => {
+      const item = input.analysis.dailyState[mapping.key];
+      if (item.status === "unknown" || item.summary === null) return [];
+      return [{
+        eventId: `${input.callSessionId}:analysis:${mapping.category}`,
+        category: mapping.category,
+        summary: [...item.summary].slice(0, 500).join(""),
+        observedAt: input.occurredAt,
+      }];
+    });
+
+    await this.#publish(observations);
+    return observations.length;
+  }
+
+  async #publish(observations: readonly PublishableObservation[]): Promise<void> {
+    await Promise.all(observations.map(async (observation) => {
       let response: Response;
       try {
         response = await this.#fetch(this.#config.apiUrl, {
@@ -70,14 +120,14 @@ export class ObservationHandoff {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            event_id: `${event.data.call_session_id}:${mapping.category}`,
+            event_id: observation.eventId,
             event_version: "observation.created.v1",
             family_id: this.#config.familyId,
             person_id: this.#config.personId,
-            category: mapping.category,
+            category: observation.category,
             source: "self_reported",
-            summary: mapping.summary,
-            observed_at: event.occurred_at,
+            summary: observation.summary,
+            observed_at: observation.observedAt,
           }),
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
@@ -86,7 +136,5 @@ export class ObservationHandoff {
       }
       if (!response.ok) throw new ObservationHandoffError();
     }));
-
-    return observations.length;
   }
 }

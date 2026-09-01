@@ -11,6 +11,28 @@ conversation + transcript
   -> 家族側アプリ
 ```
 
+本番デモでは同じ解析結果から、根拠発話を除いた構造化Observationもserver間APIへ送ります。Family app側はSupabaseでfamily単位に集計した `public_trends` だけを表示し、Transcriptやevidence本文はtrendへ保存しません。
+
+```text
+conversation.transcript.ready.v1
+  -> Transcript Analysis Prompt + Safety Rules
+  -> local SQLite audit/history
+  -> structured Observation API
+  -> Supabase public_trends
+  -> GET /api/family/home
+  -> Family app
+```
+
+次の全項目を設定するとこの経路が有効になります。無効時は従来のGoal coverage由来Observationを使用します。
+
+```env
+TSUNAGU_POST_CALL_ANALYSIS_ENABLED=true
+TSUNAGU_OBSERVATION_API_URL=https://family-app.example/api/internal/observations
+TSUNAGU_OBSERVATION_INGEST_KEY=<server-to-server key>
+TSUNAGU_FAMILY_ID=<family UUID>
+TSUNAGU_PERSON_ID=<person UUID>
+```
+
 ## DB構成
 
 | テーブル | 役割 | 家族APIへ公開 |

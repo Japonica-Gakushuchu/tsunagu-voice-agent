@@ -24,6 +24,8 @@ export type SafeLogEvent =
   | "evaluation_artifact_failed"
   | "observation_handoff_succeeded"
   | "observation_handoff_failed"
+  | "post_call_analysis_succeeded"
+  | "post_call_analysis_failed"
   | "media_stream_rejected"
   | "realtime_provider_failed"
   | "gateway_started";
@@ -78,6 +80,7 @@ export interface SafeLogFields {
   responseStartLatencyMs?: number | null;
   interruptions?: number;
   observationCount?: number;
+  analysisStatus?: "normal" | "attention" | "review_required" | "skipped";
   outcome?: "completed" | "failed" | "incomplete";
   providerErrorType?: RealtimeProviderErrorType;
   providerErrorCode?: RealtimeProviderErrorCode;

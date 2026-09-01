@@ -1,5 +1,10 @@
 import "dotenv/config";
 
+import { mkdir } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+
+import { AnalysisStore } from "./analysis/analysis-store.js";
+import { PostCallAnalysisCoordinator } from "./analysis/post-call-analysis-coordinator.js";
 import { loadVoiceGatewayConfig } from "./config.js";
 import { ConsoleSafeLogger } from "./observability/safe-logger.js";
 import { ObservationHandoff } from "./observability/observation-handoff.js";
@@ -11,10 +16,45 @@ async function main(): Promise<void> {
   const observationHandoff = config.observationHandoff
     ? new ObservationHandoff(config.observationHandoff)
     : undefined;
+  let analysisStore: AnalysisStore | undefined;
+  let postCallAnalysis: PostCallAnalysisCoordinator | undefined;
+  if (
+    config.postCallAnalysisEnabled
+    && config.observationHandoff
+    && observationHandoff
+  ) {
+    const databasePath = resolve(process.cwd(), config.databasePath);
+    await mkdir(dirname(databasePath), { recursive: true });
+    analysisStore = new AnalysisStore(databasePath);
+    postCallAnalysis = new PostCallAnalysisCoordinator({
+      apiKey: config.openAiApiKey,
+      model: config.openAiAnalysisModel,
+      familyId: config.observationHandoff.familyId,
+      personId: config.observationHandoff.personId,
+    }, {
+      store: analysisStore,
+      publisher: observationHandoff,
+    });
+  }
   const app = await buildVoiceGateway(config, {
     logger,
+    ...(analysisStore ? { analysisStore } : {}),
+    onTranscriptReady: (event) => {
+      if (!postCallAnalysis) return;
+      void postCallAnalysis.handle(event).then((result) => {
+        logger.info("post_call_analysis_succeeded", {
+          callSessionId: event.data.call_session_id,
+          observationCount: result.observationCount,
+          analysisStatus: result.status,
+        });
+      }).catch(() => {
+        logger.error("post_call_analysis_failed", {
+          callSessionId: event.data.call_session_id,
+        });
+      });
+    },
     onConversationUxMetrics: (event) => {
-      if (!observationHandoff) return;
+      if (!observationHandoff || postCallAnalysis) return;
       void observationHandoff.send(event).then((observationCount) => {
         logger.info("observation_handoff_succeeded", {
           callSessionId: event.data.call_session_id,
@@ -28,6 +68,11 @@ async function main(): Promise<void> {
     },
   });
   await app.listen({ host: config.host, port: config.port });
+  const shutdown = (): void => {
+    void app.close().finally(() => analysisStore?.close());
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
   logger.info("gateway_started");
 }
 

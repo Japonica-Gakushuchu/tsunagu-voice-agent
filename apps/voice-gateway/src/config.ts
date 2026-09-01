@@ -25,6 +25,7 @@ const environmentSchema = z.object({
   OPENAI_API_KEY: z.string().min(1),
   OPENAI_REALTIME_MODEL: z.string().min(1).default("gpt-realtime-2.1"),
   OPENAI_REALTIME_VOICE: z.string().min(1).default("marin"),
+  OPENAI_ANALYSIS_MODEL: z.string().min(1).default("gpt-4.1-mini"),
   TSUNAGU_CONVERSATION_PRESET: conversationPresetNameSchema.default(
     "A_STANDARD",
   ),
@@ -63,6 +64,9 @@ const environmentSchema = z.object({
   TSUNAGU_OBSERVATION_INGEST_KEY: z.string().min(32).optional(),
   TSUNAGU_FAMILY_ID: z.string().uuid().optional(),
   TSUNAGU_PERSON_ID: z.string().uuid().optional(),
+  TSUNAGU_POST_CALL_ANALYSIS_ENABLED: z
+    .enum(["true", "false"])
+    .default("false"),
   DATABASE_PATH: z.string().min(1).default("data/tsunagu.db"),
   FAMILY_API_TOKEN: z.preprocess(
     (value) => value === "" ? undefined : value,
@@ -83,6 +87,16 @@ const environmentSchema = z.object({
       message: "all Observation handoff variables must be configured together",
     });
   }
+  if (
+    value.TSUNAGU_POST_CALL_ANALYSIS_ENABLED === "true"
+    && configuredCount !== observationValues.length
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["TSUNAGU_POST_CALL_ANALYSIS_ENABLED"],
+      message: "post-call analysis requires the Observation handoff configuration",
+    });
+  }
 });
 
 export interface VoiceGatewayConfig {
@@ -94,6 +108,7 @@ export interface VoiceGatewayConfig {
   openAiApiKey: string;
   openAiRealtimeModel: string;
   openAiRealtimeVoice: string;
+  openAiAnalysisModel: string;
   conversationPresetName: ConversationPresetName;
   mockMemory: MockMemory;
   writeEvaluationArtifacts: boolean;
@@ -103,6 +118,7 @@ export interface VoiceGatewayConfig {
   debugSimplePrompt: boolean;
   debugDisableBargeIn: boolean;
   maxCallDurationMs: number;
+  postCallAnalysisEnabled: boolean;
   observationHandoff?: {
     apiUrl: string;
     ingestKey: string;
@@ -157,6 +173,7 @@ export function loadVoiceGatewayConfig(
     openAiApiKey: result.data.OPENAI_API_KEY,
     openAiRealtimeModel: result.data.OPENAI_REALTIME_MODEL,
     openAiRealtimeVoice: result.data.OPENAI_REALTIME_VOICE,
+    openAiAnalysisModel: result.data.OPENAI_ANALYSIS_MODEL,
     conversationPresetName: result.data.TSUNAGU_CONVERSATION_PRESET,
     mockMemory,
     writeEvaluationArtifacts:
@@ -168,6 +185,8 @@ export function loadVoiceGatewayConfig(
     debugSimplePrompt: result.data.DEBUG_SIMPLE_PROMPT === "true",
     debugDisableBargeIn: result.data.DEBUG_DISABLE_BARGE_IN === "true",
     maxCallDurationMs: result.data.MAX_CALL_DURATION_SECONDS * 1_000,
+    postCallAnalysisEnabled:
+      result.data.TSUNAGU_POST_CALL_ANALYSIS_ENABLED === "true",
     databasePath: result.data.DATABASE_PATH,
     ...(result.data.FAMILY_API_TOKEN
       ? { familyApiToken: result.data.FAMILY_API_TOKEN }

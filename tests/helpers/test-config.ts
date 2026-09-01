@@ -11,6 +11,7 @@ export function createTestConfig(): VoiceGatewayConfig {
     openAiApiKey: "test-openai-key",
     openAiRealtimeModel: "gpt-realtime-test",
     openAiRealtimeVoice: "marin",
+    openAiAnalysisModel: "gpt-4.1-mini",
     conversationPresetName: "A_STANDARD",
     mockMemory: DEFAULT_MOCK_MEMORY,
     writeEvaluationArtifacts: false,
@@ -20,6 +21,7 @@ export function createTestConfig(): VoiceGatewayConfig {
     debugSimplePrompt: false,
     debugDisableBargeIn: false,
     maxCallDurationMs: 330_000,
+    postCallAnalysisEnabled: false,
     databasePath: "data/test.db",
   };
 }
