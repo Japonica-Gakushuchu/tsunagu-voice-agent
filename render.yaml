@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: mimoria-voice-gateway
+    runtime: node
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      # Render provides PORT automatically. Bind Fastify to all interfaces so
+      # Render's reverse proxy can reach the application.
+      - key: HOST
+        value: 0.0.0.0
+      - key: NODE_VERSION
+        value: 20.18.0
+      # Configure the deployed service's HTTPS origin in Render.
+      - key: PUBLIC_BASE_URL
+        sync: false
+      # Server-only secret. Set its value in the Render dashboard; never commit it.
+      - key: OPENAI_API_KEY
+        sync: false
