@@ -11,12 +11,18 @@ import { getConversationPreset } from "../../../packages/conversation/src/tsunag
 import { AnalysisStore } from "./analysis/analysis-store.js";
 import { CallSessionRegistry } from "./call/session-registry.js";
 import type { VoiceGatewayConfig } from "./config.js";
+import { validateDeviceAuthorization } from "./device/device-auth.js";
+import { DeviceOpenAiBridge } from "./device/device-openai-bridge.js";
+import { DEVICE_MEDIA_STREAM_PATH } from "./device/device-messages.js";
 import { registerFamilyApi } from "./family/family-api.js";
 import { TwilioOpenAiBridge } from "./media/twilio-openai-bridge.js";
 import { EvaluationArtifactWriter } from "./observability/evaluation-artifact-writer.js";
 import { ConsoleSafeLogger, type SafeLogger } from "./observability/safe-logger.js";
 import { OpenAiRealtimeProvider } from "./providers/openai-realtime-provider.js";
-import type { RealtimeProviderFactory } from "./providers/realtime-provider.js";
+import type {
+  ManualTurnRealtimeProviderFactory,
+  RealtimeProviderFactory,
+} from "./providers/realtime-provider.js";
 import { validateTwilioSignature } from "./security/twilio-signature.js";
 import {
   createTwilioMediaStreamUrl,
@@ -27,6 +33,7 @@ import { registerTwilioVoiceWebhook } from "./twilio/voice-webhook.js";
 export interface VoiceGatewayOptions {
   sessions?: CallSessionRegistry;
   providerFactory?: RealtimeProviderFactory;
+  deviceProviderFactory?: ManualTurnRealtimeProviderFactory;
   logger?: SafeLogger;
   onCallCompleted?(event: CallCompletedV1): void;
   onTranscriptReady?(event: ConversationTranscriptReadyV1): void;
@@ -76,6 +83,45 @@ export async function buildVoiceGateway(
   }
 
   app.get("/health", async () => ({ status: "ok" }));
+  app.get(
+    DEVICE_MEDIA_STREAM_PATH,
+    {
+      websocket: true,
+      preValidation: async (request, reply) => {
+        const valid = validateDeviceAuthorization({
+          expectedToken: config.deviceAuthToken,
+          authorization: request.headers.authorization,
+          websocketProtocol: request.headers["sec-websocket-protocol"],
+        });
+        if (!valid) {
+          logger.error("device_stream_rejected", { reason: "invalid_token" });
+          return reply.code(401).type("text/plain").send("Unauthorized");
+        }
+      },
+    },
+    (socket) => {
+      const provider = options.deviceProviderFactory?.()
+        ?? new OpenAiRealtimeProvider({
+          apiKey: config.openAiApiKey,
+          model: config.openAiRealtimeModel,
+          voice: config.openAiRealtimeVoice,
+          preset: conversationPreset,
+          memory: config.mockMemory,
+          debugRealtimeEventLogs: config.debugRealtimeEventLogs,
+          debugServerVad: false,
+          debugSimplePrompt: config.debugSimplePrompt,
+          audioFormat: "pcm24",
+          manualTurnDetection: true,
+        });
+      const bridge = new DeviceOpenAiBridge(socket, provider, logger);
+      socket.on("message", (data, isBinary) =>
+        bridge.handleMessage(data, isBinary)
+      );
+      socket.on("close", () => bridge.close());
+      socket.on("error", () => bridge.close());
+      void bridge.connect();
+    },
+  );
   app.get(
     TWILIO_MEDIA_STREAM_PATH,
     {

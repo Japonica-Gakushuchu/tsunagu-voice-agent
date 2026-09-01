@@ -30,6 +30,8 @@ export interface OpenAiRealtimeProviderConfig {
   debugRealtimeEventLogs: boolean;
   debugServerVad: boolean;
   debugSimplePrompt: boolean;
+  audioFormat?: "pcmu" | "pcm24";
+  manualTurnDetection?: boolean;
 }
 
 interface RealtimeWebSocket {
@@ -235,7 +237,9 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
         }
       });
       socket.on("open", () => {
-        const turnDetection = this.#config.debugServerVad
+        const turnDetection = this.#config.manualTurnDetection
+          ? null
+          : this.#config.debugServerVad
           ? {
               type: "server_vad",
               create_response: false,
@@ -255,7 +259,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
             output_modalities: ["audio"],
             audio: {
               input: {
-                format: { type: "audio/pcmu" },
+                format: this.#audioFormat(),
                 transcription: {
                   model: "gpt-transcribe",
                   language: "ja",
@@ -263,7 +267,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
                 turn_detection: turnDetection,
               },
               output: {
-                format: { type: "audio/pcmu" },
+                format: this.#audioFormat(),
                 voice: this.#config.voice,
                 speed: this.#config.preset.audioOutputSpeed,
               },
@@ -372,6 +376,17 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
     return true;
   }
 
+  commitInputAudio(): boolean {
+    return this.#send({ type: "input_audio_buffer.commit" });
+  }
+
+  requestManualResponse(): boolean {
+    return this.#sendResponseCreate({
+      type: "response.create",
+      response: { output_modalities: ["audio"] },
+    });
+  }
+
   cancelResponse(): void {
     if (!this.#activeResponse) return;
     this.#responseCancellationRequested = true;
@@ -422,6 +437,14 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
       return true;
     }
     return false;
+  }
+
+  #audioFormat():
+    | { type: "audio/pcmu" }
+    | { type: "audio/pcm"; rate: 24_000 } {
+    return this.#config.audioFormat === "pcm24"
+      ? { type: "audio/pcm", rate: 24_000 }
+      : { type: "audio/pcmu" };
   }
 
   #handleMessage(rawMessage: string):

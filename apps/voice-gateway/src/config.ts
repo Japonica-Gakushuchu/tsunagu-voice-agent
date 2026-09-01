@@ -77,6 +77,10 @@ const environmentSchema = z.object({
     (value) => value === "" ? undefined : value,
     z.string().min(32).optional(),
   ),
+  DEVICE_AUTH_TOKEN: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().min(32).optional(),
+  ),
 }).superRefine((value, context) => {
   const destinationValues = [
     value.TSUNAGU_OBSERVATION_API_URL,
@@ -151,6 +155,7 @@ export interface VoiceGatewayConfig {
   };
   databasePath: string;
   familyApiToken?: string;
+  deviceAuthToken?: string;
 }
 
 export class ConfigurationError extends Error {
@@ -259,6 +264,9 @@ export function loadVoiceGatewayConfig(
     databasePath: result.data.DATABASE_PATH,
     ...(result.data.FAMILY_API_TOKEN
       ? { familyApiToken: result.data.FAMILY_API_TOKEN }
+      : {}),
+    ...(result.data.DEVICE_AUTH_TOKEN
+      ? { deviceAuthToken: result.data.DEVICE_AUTH_TOKEN }
       : {}),
     ...(result.data.TSUNAGU_OBSERVATION_API_URL
       && result.data.TSUNAGU_OBSERVATION_INGEST_KEY

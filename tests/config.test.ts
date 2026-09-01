@@ -49,6 +49,18 @@ describe("Voice Gateway conversation configuration", () => {
     expect(config.conversationPresetName).toBe("DEBUG_A_LOW_EAGERNESS");
   });
 
+  it("enables the device stream only with a sufficiently long token", () => {
+    const token = "test-device-token-at-least-32-chars";
+    expect(loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      DEVICE_AUTH_TOKEN: token,
+    }).deviceAuthToken).toBe(token);
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      DEVICE_AUTH_TOKEN: "too-short",
+    })).toThrowError(new ConfigurationError(["DEVICE_AUTH_TOKEN"]));
+  });
+
   it("fails closed for malformed memory instead of injecting it into a prompt", () => {
     expect(() =>
       loadVoiceGatewayConfig({

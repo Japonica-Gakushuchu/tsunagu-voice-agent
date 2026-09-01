@@ -121,4 +121,12 @@ export interface RealtimeProviderSession {
   close(): void;
 }
 
+export interface ManualTurnRealtimeProviderSession
+  extends RealtimeProviderSession {
+  commitInputAudio(): boolean;
+  requestManualResponse(): boolean;
+}
+
 export type RealtimeProviderFactory = () => RealtimeProviderSession;
+export type ManualTurnRealtimeProviderFactory =
+  () => ManualTurnRealtimeProviderSession;

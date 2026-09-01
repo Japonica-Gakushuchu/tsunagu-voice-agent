@@ -28,7 +28,10 @@ export type SafeLogEvent =
   | "post_call_analysis_failed"
   | "media_stream_rejected"
   | "realtime_provider_failed"
-  | "gateway_started";
+  | "gateway_started"
+  | "device_session_connected"
+  | "device_session_failed"
+  | "device_stream_rejected";
 
 export interface SafeLogFields {
   callSessionId?: string;
@@ -95,7 +98,13 @@ export interface SafeLogFields {
     | "maximum_duration_reached"
     | "gateway_shutdown"
     | "remote_hangup"
-    | "unknown";
+    | "unknown"
+    | "invalid_token"
+    | "audio_without_audio_start"
+    | "invalid_audio_chunk"
+    | "invalid_device_event"
+    | "audio_already_started"
+    | "empty_audio";
 }
 
 export interface SafeLogger {

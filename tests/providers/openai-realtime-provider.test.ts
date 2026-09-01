@@ -80,6 +80,8 @@ function createProvider(
     serverVad?: boolean;
     simplePrompt?: boolean;
     presetName?: ConversationPresetName;
+    audioFormat?: "pcmu" | "pcm24";
+    manualTurnDetection?: boolean;
   } = {},
 ): OpenAiRealtimeProvider {
   return new OpenAiRealtimeProvider(
@@ -92,6 +94,10 @@ function createProvider(
       debugRealtimeEventLogs: debug.realtimeEventLogs ?? false,
       debugServerVad: debug.serverVad ?? false,
       debugSimplePrompt: debug.simplePrompt ?? false,
+      ...(debug.audioFormat ? { audioFormat: debug.audioFormat } : {}),
+      ...(debug.manualTurnDetection === undefined
+        ? {}
+        : { manualTurnDetection: debug.manualTurnDetection }),
     },
     {
       createWebSocket: () => socket,
@@ -229,6 +235,42 @@ describe("OpenAiRealtimeProvider", () => {
     socket.emitMessage({ type: "session.updated", session: {} });
     await connection;
     provider.close();
+  });
+
+  it("uses PCM24 and explicit commit/response only for manual device turns", async () => {
+    const socket = new FakeRealtimeSocket();
+    const provider = createProvider(socket, 10_000, {
+      audioFormat: "pcm24",
+      manualTurnDetection: true,
+    });
+
+    const connection = provider.connect();
+    socket.emitOpen();
+    expect(JSON.parse(socket.sent[0] ?? "{}")).toMatchObject({
+      type: "session.update",
+      session: {
+        audio: {
+          input: {
+            format: { type: "audio/pcm", rate: 24_000 },
+            turn_detection: null,
+          },
+          output: { format: { type: "audio/pcm", rate: 24_000 } },
+        },
+      },
+    });
+    socket.emitMessage({ type: "session.updated", session: {} });
+    await connection;
+
+    expect(provider.appendInputAudio("dGVzdA==")).toBe(true);
+    expect(provider.commitInputAudio()).toBe(true);
+    expect(provider.requestManualResponse()).toBe(true);
+    expect(JSON.parse(socket.sent.at(-2) ?? "{}")).toEqual({
+      type: "input_audio_buffer.commit",
+    });
+    expect(JSON.parse(socket.sent.at(-1) ?? "{}")).toMatchObject({
+      type: "response.create",
+      response: { output_modalities: ["audio"] },
+    });
   });
 
   it("sends at most one cancellation for an active response", async () => {
