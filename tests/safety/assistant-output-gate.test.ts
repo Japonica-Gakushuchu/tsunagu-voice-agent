@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateAssistantOutputSafety } from "../../apps/voice-gateway/src/analysis/assistant-output-safety.js";
+import { evaluateAssistantOutputSafety } from "../../apps/voice-gateway/src/safety/assistant-output-gate.js";
 
 describe("assistant output safety", () => {
   it.each([

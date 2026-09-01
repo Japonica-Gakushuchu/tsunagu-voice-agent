@@ -9,7 +9,7 @@ import {
 } from "../../../../packages/contracts/src/post-call-analysis-v1.js";
 import type { TranscriptAnalysis } from "./analysis-schema.js";
 import { transcriptAnalysisSchema } from "./analysis-schema.js";
-import { evaluateStructuredSafety } from "./structured-safety.js";
+import { evaluateStructuredSafety } from "../safety/user-emergency-detector.js";
 import { SensitiveDataCipher } from "../security/sensitive-data-cipher.js";
 import {
   createFamilyProjectionFromTranscriptAnalysis,

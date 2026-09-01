@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateStructuredSafety } from "../../apps/voice-gateway/src/analysis/structured-safety.js";
+import { evaluateStructuredSafety } from "../../apps/voice-gateway/src/safety/user-emergency-detector.js";
 
 describe("evaluateStructuredSafety", () => {
   it("detects explicit safety complaints in user speech", () => {

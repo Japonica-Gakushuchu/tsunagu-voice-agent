@@ -3,8 +3,8 @@ import { createCallCompletedV1 } from "../../../../packages/contracts/src/call-c
 import type { CallSession } from "../call/session-registry.js";
 import type { CallSessionRegistry } from "../call/session-registry.js";
 import type { SafeLogger } from "../observability/safe-logger.js";
-import { evaluateAssistantOutputSafety } from "../analysis/assistant-output-safety.js";
-import { evaluateStructuredSafety, type StructuredSafetyFlag } from "../analysis/structured-safety.js";
+import { evaluateAssistantOutputSafety } from "../safety/assistant-output-gate.js";
+import { evaluateStructuredSafety, type StructuredSafetyFlag } from "../safety/user-emergency-detector.js";
 import type {
   RealtimeProviderEvent,
   RealtimeProviderFactory,
