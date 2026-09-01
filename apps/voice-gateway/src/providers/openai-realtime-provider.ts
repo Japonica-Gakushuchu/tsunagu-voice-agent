@@ -130,6 +130,8 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
 
     if (event.type === "response.output_audio.delta" && typeof event.delta === "string") {
       this.#emit({ type: "output_audio", payload: event.delta });
+    } else if (event.type === "response.output_audio_transcript.delta" && typeof event.delta === "string") {
+      this.#emit({ type: "assistant_transcript_delta", text: event.delta });
     } else if (
       event.type === "conversation.item.input_audio_transcription.completed" &&
       typeof event.transcript === "string"

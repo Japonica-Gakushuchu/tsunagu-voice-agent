@@ -205,6 +205,28 @@ describe("TwilioOpenAiBridge", () => {
     bridge.handleSocketClosed();
   });
 
+  it("releases a safe short phrase before the whole response finishes", async () => {
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions);
+    const provider = new FakeProvider();
+    const socket = new FakeSocket();
+    const bridge = new TwilioOpenAiBridge({
+      socket, sessions, providerFactory: () => provider, logger: silentLogger,
+      maxCallDurationMs: 180_000, onCompleted: vi.fn(),
+    });
+    await bridge.handleMessage(JSON.stringify({
+      event: "start", streamSid: "MZtest",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+    provider.emit({ type: "output_audio", payload: "phrase-audio" });
+    provider.emit({ type: "assistant_transcript_delta", text: "今日はいい天気ですね。" });
+
+    expect(socket.sent.map((message) => JSON.parse(message))).toContainEqual({
+      event: "media", streamSid: "MZtest", media: { payload: "phrase-audio" },
+    });
+    bridge.handleSocketClosed();
+  });
+
   it("closes the call without retrying when the provider connection fails", async () => {
     const sessions = new CallSessionRegistry();
     const session = createStartedSession(sessions);

@@ -131,6 +131,6 @@ npm run identity:register-phone -- --family-id family-001 --subject-id senior-00
 
 ## 会話中のAI出力Safety Gate
 
-Realtimeモデルへの指示だけに依存せず、AIの1応答分の音声をGateway内で一時保留します。完成したAI transcriptを決定ルールで検査し、認知症などの診断推定や医学的断定を含む場合は、音声をTwilioへ送らず破棄します。検査対象transcriptが取得できない場合もfail-closedで破棄します。
+Realtimeモデルへの指示だけに依存せず、AI音声を句点・疑問符・感嘆符までの短いフレーズ単位でGateway内に一時保留します。AI transcript deltaを決定ルールで検査し、認知症などの診断推定や医学的断定を含む場合は、そのフレーズの音声をTwilioへ送らず応答をキャンセルします。検査対象transcriptが取得できない場合もfail-closedで破棄します。
 
-この方式は不適切な音声の送信防止を優先するため、音声ストリーミングを直接転送する方式より応答開始が遅くなります。ブロック時のログにはrule IDとcall session IDだけを残し、発言本文は保存しません。
+この方式は音声を無検査で直接転送する方式よりわずかに遅くなりますが、応答全文の完成を待つ方式より会話テンポを保てます。ブロック時のログにはrule IDとcall session IDだけを残し、発言本文は保存しません。

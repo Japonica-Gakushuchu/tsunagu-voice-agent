@@ -51,6 +51,7 @@ export class TwilioOpenAiBridge {
   #responseInProgress = false;
   readonly #pendingOutputAudio: string[] = [];
   #pendingAssistantTranscript = "";
+  #pendingPhraseTranscript = "";
   #providerReady = false;
   readonly #pendingInputAudio: string[] = [];
   #maximumDurationTimer: NodeJS.Timeout | undefined;
@@ -200,10 +201,19 @@ export class TwilioOpenAiBridge {
         return;
       case "transcript_turn": {
         const text = event.text.trim();
-        if (text && event.speaker === "assistant") this.#pendingAssistantTranscript = text;
-        else if (text) this.#transcriptTurns.push({ speaker: event.speaker, text });
+        if (text && event.speaker === "assistant") {
+          if (!this.#pendingAssistantTranscript) {
+            this.#pendingAssistantTranscript = text;
+            this.#pendingPhraseTranscript = text;
+          }
+        } else if (text) this.#transcriptTurns.push({ speaker: event.speaker, text });
         return;
       }
+      case "assistant_transcript_delta":
+        this.#pendingAssistantTranscript += event.text;
+        this.#pendingPhraseTranscript += event.text;
+        if (/[。！？!?]\s*$/.test(this.#pendingPhraseTranscript)) this.#releaseSafePhrase();
+        return;
       case "input_speech_started":
         if (this.#responseInProgress) {
           this.#provider?.cancelResponse();
@@ -215,6 +225,7 @@ export class TwilioOpenAiBridge {
         }
         this.#pendingOutputAudio.length = 0;
         this.#pendingAssistantTranscript = "";
+        this.#pendingPhraseTranscript = "";
         return;
       case "response_finished":
         this.#releaseSafeResponse();
@@ -260,6 +271,7 @@ export class TwilioOpenAiBridge {
     this.#pendingInputAudio.length = 0;
     this.#pendingOutputAudio.length = 0;
     this.#pendingAssistantTranscript = "";
+    this.#pendingPhraseTranscript = "";
     this.#pendingMarks.clear();
 
     const session = this.#session;
@@ -302,19 +314,27 @@ export class TwilioOpenAiBridge {
   }
 
   #releaseSafeResponse(): void {
+    this.#releaseSafePhrase();
+    this.#pendingAssistantTranscript = "";
+  }
+
+  #releaseSafePhrase(): void {
     const streamSid = this.#streamSid;
     if (!streamSid) return;
-    const safety = evaluateAssistantOutputSafety(this.#pendingAssistantTranscript);
+    if (!this.#pendingPhraseTranscript && this.#pendingOutputAudio.length === 0) return;
+    const safety = evaluateAssistantOutputSafety(this.#pendingPhraseTranscript);
     if (!safety.safe) {
       this.#dependencies.logger.error("assistant_output_blocked", {
         ...(this.#session ? { callSessionId: this.#session.id } : {}), reason: safety.ruleId,
       });
+      this.#provider?.cancelResponse();
       this.#pendingOutputAudio.length = 0;
       this.#pendingAssistantTranscript = "";
+      this.#pendingPhraseTranscript = "";
       return;
     }
-    if (this.#pendingAssistantTranscript) {
-      this.#transcriptTurns.push({ speaker: "assistant", text: this.#pendingAssistantTranscript });
+    if (this.#pendingPhraseTranscript) {
+      this.#transcriptTurns.push({ speaker: "assistant", text: this.#pendingPhraseTranscript.trim() });
     }
     for (const payload of this.#pendingOutputAudio) this.#send(createTwilioMediaMessage(streamSid, payload));
     if (this.#pendingOutputAudio.length > 0) {
@@ -324,6 +344,6 @@ export class TwilioOpenAiBridge {
       this.#send(createTwilioMarkMessage(streamSid, markName));
     }
     this.#pendingOutputAudio.length = 0;
-    this.#pendingAssistantTranscript = "";
+    this.#pendingPhraseTranscript = "";
   }
 }
