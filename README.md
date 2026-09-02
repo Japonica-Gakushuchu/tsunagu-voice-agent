@@ -82,6 +82,68 @@ allowlistへ登録した電話からTwilio番号へ着信すると、固定のAI
 
 このPhaseではアウトバウンド発信を実装していません。Realtime会話UXの確認後、次Phaseで **Tsunagu → 高齢者へのOutbound Call** を実装予定です。実通話は費用・同意・Twilio/OpenAI設定を確認し、明示的な許可を得てから手動で行います。
 
+## Renderへ常時稼働デプロイする
+
+Voice GatewayはHTTPのTwilio Webhookと長時間の双方向WebSocketを同じNode.jsプロセスで受けるため、常時起動するRender Web Serviceとしてデプロイします。リポジトリ直下の[`render.yaml`](render.yaml)には次を定義しています。
+
+- SingaporeリージョンのNode.js 22 Web Service（1インスタンス）
+- `npm ci --include=dev && npm run build`による再現可能なビルド
+- `npm start`によるコンパイル済みJavaScriptの起動
+- Renderから注入される`PORT`と、外部通信を受ける`HOST=0.0.0.0`
+- `GET /health`を使うデプロイ・稼働ヘルスチェック
+- SQLiteを保持する1 GB Persistent Disk
+- `SIGTERM`後、最大300秒待つGraceful Shutdown
+
+### 1. Blueprintを作る
+
+Render Dashboardで **New → Blueprint** を選び、このGitHubリポジトリを接続して`render.yaml`を適用します。Blueprintは有料の`0.5c-512mb` Web ServiceとPersistent Diskを作成する設定です。適用画面の料金を確認してから作成してください。
+
+初回のBlueprint作成画面で、`sync: false`になっている次の値を入力します。値をGitHub、README、チャット、ログへ貼らないでください。
+
+| 設定 | 必須 | 内容 |
+| --- | --- | --- |
+| `PUBLIC_BASE_URL` | 必須 | 実際に割り当てられたHTTPS origin。例: `https://mimoria-voice-gateway.onrender.com`。末尾slash・pathなし |
+| `TWILIO_AUTH_TOKEN` | 必須・Secret | Twilio WebhookとWebSocketの署名検証に使うAuth Token |
+| `TWILIO_ALLOWED_PHONE_NUMBERS` | 必須・機微情報 | 着信を許可するE.164番号。複数はcomma区切り |
+| `OPENAI_API_KEY` | 必須・Secret | Realtime会話と通話後分析に使うサーバー専用key |
+| `TSUNAGU_OBSERVATION_INGEST_KEY` | 必須・Secret | MIMORIA側に設定した内部API keyと完全に同じ32文字以上の値 |
+| `TSUNAGU_PARTICIPANT_MAP_JSON` | 必須・機微情報 | allowlist内の全電話番号を`family_id`と`person_id`へ対応させるJSON |
+
+`TSUNAGU_PARTICIPANT_MAP_JSON`の形式は次の通りです。例の番号とUUIDを実際の値へ置き換えます。
+
+```json
+{"+815000000001":{"family_id":"00000000-0000-4000-8000-000000000010","person_id":"00000000-0000-4000-8000-000000000011"}}
+```
+
+`TSUNAGU_OBSERVATION_API_URL`、`TSUNAGU_POST_CALL_ANALYSIS_ENABLED`、`DATABASE_PATH`などのSecretではない本番値はBlueprintに定義済みです。CoreS3またはブラウザ端末も接続する場合だけ、Render Dashboardで32文字以上の`DEVICE_AUTH_TOKEN`を追加します。管理用Family APIを有効にする場合だけ、別の32文字以上の`FAMILY_API_TOKEN`を追加します。
+
+### 2. 起動と疎通を確認する
+
+Deploy Logsでビルドと起動が成功したら、実際のRender URLで次を実行します。
+
+```bash
+curl --fail-with-body https://YOUR_RENDER_HOST/health
+```
+
+正常時は`{"status":"ok"}`が返ります。このエンドポイントはプロセスのLiveness確認用であり、Twilio・OpenAI・MIMORIAへの外部接続までは呼び出しません。
+
+次にTwilio Consoleの着信Webhookを、実際のRender URLへ変更します。
+
+```text
+POST https://YOUR_RENDER_HOST/v1/twilio/voice
+```
+
+Gatewayが返すTwiMLは、同じoriginの`wss://YOUR_RENDER_HOST/v1/twilio/media-stream`へ接続します。`PUBLIC_BASE_URL`とTwilio Consoleのoriginが一文字でも異なると署名検証で拒否されるため、変更後は両方を確認して再デプロイします。
+
+### 3. SQLiteの永続性
+
+本番BlueprintはPersistent Diskを`/opt/render/project/src/data`へmountし、SQLiteを`/opt/render/project/src/data/tsunagu.db`へ保存します。保持されるのはmount path配下だけです。評価artifactは同じdisk配下へ向けていますが、既定では保存を無効にしています。
+
+> [!WARNING]
+> Render Free Web ServiceではPersistent Diskを利用できず、SQLiteを含むローカルファイルは再デプロイ・再起動・spin downのたびに消えます。またidle時に停止するため、着信Webhookの常時受付にも適しません。無料検証用に`plan: free`へ変えて`disk`を外す場合、通話履歴とBaselineは保持されないものとして扱ってください。
+
+Persistent Disk付きサービスは1インスタンスに限定され、デプロイ時に短い停止が発生します。複数インスタンス化や停止なしの本番運用へ進む段階では、SQLiteのデータをSupabase/Postgresなどの管理DBへ移行します。
+
 ## A/B/C Realtime実電話比較
 
 Preset比較の前に、[Realtime lifecycle debugging](docs/realtime-lifecycle-debugging.md)の短いPrompt・no-barge構成で5ターン連続会話を3回通し、`semantic_vad`と`server_vad`を切り分けます。

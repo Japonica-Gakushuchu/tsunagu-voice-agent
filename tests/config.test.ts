@@ -24,6 +24,21 @@ describe("Voice Gateway conversation configuration", () => {
     });
   });
 
+  it("accepts Render's public bind address and injected port", () => {
+    const config = loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      HOST: "0.0.0.0",
+      PORT: "10000",
+      DATABASE_PATH: "/opt/render/project/src/data/tsunagu.db",
+    });
+
+    expect(config.host).toBe("0.0.0.0");
+    expect(config.port).toBe(10_000);
+    expect(config.databasePath).toBe(
+      "/opt/render/project/src/data/tsunagu.db",
+    );
+  });
+
   it("switches presets and accepts a validated mock memory JSON", () => {
     const config = loadVoiceGatewayConfig({
       ...requiredEnvironment,

@@ -1,7 +1,7 @@
 # Architecture
 
 **Status:** Phase 1 conversation UX implemented; manual call validation pending
-**Updated:** 2026-08-29
+**Updated:** 2026-09-02
 
 ## 1. Purpose
 
@@ -253,6 +253,12 @@ inbound `From` / outbound `To` をallowlist内の人物マップでopaqueな
 
 イベントは個人情報を最小化し、`subject_id` は共有するopaque ID、本文は家族側が必要な範囲だけ取得できる設計にします。at-least-once deliveryを前提に、consumer側で `event_id` による重複排除を行います。
 
+### 4.11 Runtime and Persistence
+
+PoCの常時稼働先は、HTTP Webhookと双方向WebSocketを同じNode.jsプロセスで扱えるRender Web Serviceとします。FastifyはRenderが注入する`PORT`を使い、`HOST=0.0.0.0`で待ち受けます。`GET /health`は外部依存を呼ばないLiveness endpointです。
+
+通話後分析のSQLiteはPersistent Disk配下だけへ保存します。SQLiteとdiskの排他条件に合わせて1インスタンスとし、複数インスタンスが必要になる前に管理DBへ移行します。Free Web Serviceの一時filesystemは履歴やBaselineを保持できないため、本番構成には使用しません。
+
 ## 5. Data Ownership
 
 | Entity | Source of truth | Notes |
@@ -308,7 +314,7 @@ inbound `From` / outbound `To` をallowlist内の人物マップでopaqueな
 - 通話対象者本人が設定を確認・撤回できる導線
 - Baselineの最低件数、窓、重み、品質基準
 - notification candidateの家族側API契約
-- PoCのホスティング、データ所在地、秘密情報管理
+- Render Singaporeで扱うPoCデータの所在地・保持期間とSecret rotationの運用承認
 - Media StreamsからSIP directへ移行する判断条件
 - `call.completed.v1`を家族側へ渡すtransportと、`subject_id`を解決する境界
 - Twilio Media Streamのone-time session claimに加えてedge/network制約を導入するか

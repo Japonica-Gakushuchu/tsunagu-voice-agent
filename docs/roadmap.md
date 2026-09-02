@@ -60,6 +60,8 @@
 - [x] 5 Scenarioの評価テンプレート
 - [x] session.updated後の安全なPreset確認ログ
 - [x] Restricted Transcript / Metricsのローカル評価artifact
+- [x] Render常時稼働用Blueprint、Persistent Disk、`/health`設定
+- [ ] Renderへの初回デプロイと本番URLでのhealth確認
 - [ ] 許可済み番号での手動PSTNテスト
 - [ ] barge-in、無音、最大時間、遅延、費用の実測
 - [ ] 10回の管理されたテスト記録
