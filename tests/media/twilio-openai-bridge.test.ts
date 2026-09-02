@@ -265,6 +265,7 @@ describe("TwilioOpenAiBridge", () => {
     const socket = new FakeSocket();
     const completed: CallCompletedV1[] = [];
     const providerFactory = vi.fn(() => provider);
+    const onSystemFailure = vi.fn();
     const bridge = new TwilioOpenAiBridge({
       socket,
       sessions,
@@ -272,6 +273,8 @@ describe("TwilioOpenAiBridge", () => {
       logger: silentLogger,
       maxCallDurationMs: 180_000,
       onCompleted: (event) => completed.push(event),
+      systemErrorAudioBase64: "approved-system-error-guidance",
+      onSystemFailure,
     });
 
     await bridge.handleMessage(
@@ -282,7 +285,14 @@ describe("TwilioOpenAiBridge", () => {
       }),
     );
 
-    expect(socket.close).toHaveBeenCalledWith(1011, "realtime unavailable");
+    expect(socket.sent.map((message) => JSON.parse(message))).toContainEqual({
+      event: "media", streamSid: "MZtest", media: { payload: "approved-system-error-guidance" },
+    });
+    expect(socket.close).toHaveBeenCalledWith(1011, "service unavailable");
+    expect(onSystemFailure).toHaveBeenCalledWith({
+      callSessionId: session.id,
+      reason: "realtime_provider_error",
+    });
     expect(providerFactory).toHaveBeenCalledOnce();
     expect(completed[0]?.data).toMatchObject({
       outcome: "failed",

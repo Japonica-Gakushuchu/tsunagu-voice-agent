@@ -29,6 +29,10 @@ const environmentSchema = z.object({
     (value) => value === "" ? undefined : value,
     z.string().min(1).optional(),
   ),
+  SYSTEM_ERROR_AUDIO_PATH: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().min(1).optional(),
+  ),
   DATA_ENCRYPTION_KEY: z.preprocess(
     (value) => value === "" ? undefined : value,
     z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "must be a base64-encoded 32-byte key").optional(),
@@ -57,6 +61,7 @@ const environmentSchema = z.object({
     ["FAMILY_JWT_PUBLIC_KEY", data.FAMILY_JWT_PUBLIC_KEY],
     ["SAFE_FALLBACK_AUDIO_PATH", data.SAFE_FALLBACK_AUDIO_PATH],
     ["EMERGENCY_GUIDANCE_AUDIO_PATH", data.EMERGENCY_GUIDANCE_AUDIO_PATH],
+    ["SYSTEM_ERROR_AUDIO_PATH", data.SYSTEM_ERROR_AUDIO_PATH],
   ] as const;
   for (const [name, value] of required) {
     if (!value) context.addIssue({ code: "custom", path: [name], message: "required in production" });
@@ -80,6 +85,7 @@ export interface VoiceGatewayConfig {
   autoAnalyzeTranscripts: boolean;
   safeFallbackAudioPath?: string;
   emergencyGuidanceAudioPath?: string;
+  systemErrorAudioPath?: string;
   dataEncryptionKey?: string;
   maxCallDurationMs: number;
   databasePath: string;
@@ -133,6 +139,9 @@ export function loadVoiceGatewayConfig(
       : {}),
     ...(result.data.EMERGENCY_GUIDANCE_AUDIO_PATH
       ? { emergencyGuidanceAudioPath: result.data.EMERGENCY_GUIDANCE_AUDIO_PATH }
+      : {}),
+    ...(result.data.SYSTEM_ERROR_AUDIO_PATH
+      ? { systemErrorAudioPath: result.data.SYSTEM_ERROR_AUDIO_PATH }
       : {}),
     ...(result.data.DATA_ENCRYPTION_KEY
       ? { dataEncryptionKey: result.data.DATA_ENCRYPTION_KEY }

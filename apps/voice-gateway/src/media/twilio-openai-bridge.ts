@@ -33,7 +33,9 @@ export interface TwilioOpenAiBridgeDependencies {
   onTranscriptReady?(transcript: CallTranscript): void;
   safeFallbackAudioBase64?: string;
   emergencyGuidanceAudioBase64?: string;
+  systemErrorAudioBase64?: string;
   onSafetyAlert?(input: { callSessionId: string; familyId?: string; subjectId?: string; flag: StructuredSafetyFlag }): void;
+  onSystemFailure?(event: { callSessionId: string; reason: "realtime_provider_error" | "media_stream_disconnected" }): void;
 }
 
 export interface CallTranscript {
@@ -95,8 +97,7 @@ export class TwilioOpenAiBridge {
         } else if (this.#pendingInputAudio.length < 250) {
           this.#pendingInputAudio.push(message.media.payload);
         } else {
-          this.#dependencies.socket.close(1011, "realtime unavailable");
-          this.#finish("failed", "realtime_provider_error");
+          this.#failCall("realtime_provider_error");
         }
         return;
       case "stop":
@@ -109,6 +110,7 @@ export class TwilioOpenAiBridge {
 
   handleSocketClosed(): void {
     if (!this.#finished) {
+      this.#notifySystemFailure("media_stream_disconnected");
       this.#finish("incomplete", "media_stream_disconnected");
     }
   }
@@ -157,12 +159,7 @@ export class TwilioOpenAiBridge {
       });
     } catch {
       if (this.#finished) return;
-      this.#dependencies.logger.error("realtime_provider_failed", {
-        callSessionId: session.id,
-        reason: "realtime_provider_error",
-      });
-      this.#dependencies.socket.close(1011, "realtime unavailable");
-      this.#finish("failed", "realtime_provider_error");
+      this.#failCall("realtime_provider_error");
     }
   }
 
@@ -201,8 +198,7 @@ export class TwilioOpenAiBridge {
             this.#dependencies.logger.error("assistant_output_blocked", {
               ...(this.#session ? { callSessionId: this.#session.id } : {}), reason: "output_too_large",
             });
-            this.#dependencies.socket.close(1011, "response too large");
-            this.#finish("failed", "realtime_provider_error");
+            this.#failCall("realtime_provider_error");
           }
         }
         return;
@@ -239,8 +235,7 @@ export class TwilioOpenAiBridge {
         return;
       case "provider_error":
       case "provider_disconnected":
-        this.#dependencies.socket.close(1011, "realtime unavailable");
-        this.#finish("failed", "realtime_provider_error");
+        this.#failCall("realtime_provider_error");
     }
   }
 
@@ -316,6 +311,28 @@ export class TwilioOpenAiBridge {
       outcome,
       reason,
     });
+  }
+
+  #failCall(reason: "realtime_provider_error"): void {
+    if (this.#finished) return;
+    const streamSid = this.#streamSid;
+    if (streamSid && this.#dependencies.systemErrorAudioBase64) {
+      this.#send(createTwilioClearMessage(streamSid));
+      this.#send(createTwilioMediaMessage(streamSid, this.#dependencies.systemErrorAudioBase64));
+    }
+    this.#notifySystemFailure(reason);
+    this.#dependencies.socket.close(1011, "service unavailable");
+    this.#finish("failed", reason);
+  }
+
+  #notifySystemFailure(reason: "realtime_provider_error" | "media_stream_disconnected"): void {
+    const session = this.#session;
+    if (!session) return;
+    this.#dependencies.logger.error("call_system_failure", {
+      callSessionId: session.id,
+      reason,
+    });
+    this.#dependencies.onSystemFailure?.({ callSessionId: session.id, reason });
   }
 
   #releaseSafeResponse(): void {

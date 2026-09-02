@@ -16,6 +16,7 @@ import { TwilioOpenAiBridge, type CallTranscript } from "./media/twilio-openai-b
 import { ConsoleSafeLogger, type SafeLogger } from "./observability/safe-logger.js";
 import { OpenAiRealtimeProvider } from "./providers/openai-realtime-provider.js";
 import type { RealtimeProviderFactory } from "./providers/realtime-provider.js";
+import { registerConfidentialErrorHandling } from "./security/confidential-error-handler.js";
 import { validateTwilioSignature } from "./security/twilio-signature.js";
 import {
   createTwilioMediaStreamUrl,
@@ -32,6 +33,7 @@ export interface VoiceGatewayOptions {
   analysisStore?: AnalysisStore;
   identityResolver?: (phoneNumber: string) => { familyId: string; subjectId: string } | undefined;
   structuredAnalyzer?: StructuredTranscriptAnalyzer;
+  onSystemFailure?(event: { callSessionId: string; reason: "realtime_provider_error" | "media_stream_disconnected" }): void;
 }
 
 export async function buildVoiceGateway(
@@ -41,11 +43,15 @@ export async function buildVoiceGateway(
   const app = Fastify({ logger: false });
   const sessions = options.sessions ?? new CallSessionRegistry();
   const logger = options.logger ?? new ConsoleSafeLogger();
+  registerConfidentialErrorHandling(app, logger);
   const safeFallbackAudioBase64 = config.safeFallbackAudioPath
     ? (await readFile(resolve(process.cwd(), config.safeFallbackAudioPath))).toString("base64")
     : undefined;
   const emergencyGuidanceAudioBase64 = config.emergencyGuidanceAudioPath
     ? (await readFile(resolve(process.cwd(), config.emergencyGuidanceAudioPath))).toString("base64")
+    : undefined;
+  const systemErrorAudioBase64 = config.systemErrorAudioPath
+    ? (await readFile(resolve(process.cwd(), config.systemErrorAudioPath))).toString("base64")
     : undefined;
 
   let ownedStore: AnalysisStore | undefined;
@@ -156,6 +162,8 @@ export async function buildVoiceGateway(
         onTranscriptReady: transcriptHandler,
         ...(safeFallbackAudioBase64 ? { safeFallbackAudioBase64 } : {}),
         ...(emergencyGuidanceAudioBase64 ? { emergencyGuidanceAudioBase64 } : {}),
+        ...(systemErrorAudioBase64 ? { systemErrorAudioBase64 } : {}),
+        ...(options.onSystemFailure ? { onSystemFailure: options.onSystemFailure } : {}),
         ...(store ? { onSafetyAlert: (alert: { callSessionId: string; familyId?: string; subjectId?: string; flag: { category: string; evidence_text: string } }) => {
           if (!alert.familyId || !alert.subjectId) return;
           store?.recordHumanReviewCase({

@@ -31,6 +31,7 @@ describe("production configuration", () => {
       FAMILY_JWT_PUBLIC_KEY: "test-public-key-placeholder",
       SAFE_FALLBACK_AUDIO_PATH: "assets/safe-fallback.ulaw",
       EMERGENCY_GUIDANCE_AUDIO_PATH: "assets/emergency-guidance.ulaw",
+      SYSTEM_ERROR_AUDIO_PATH: "assets/system-error.ulaw",
       AUTO_ANALYZE_TRANSCRIPTS: "true",
     });
     expect(config.autoAnalyzeTranscripts).toBe(true);

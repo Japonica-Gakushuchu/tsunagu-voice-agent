@@ -9,10 +9,13 @@ export type SafeLogEvent =
   | "call_analysis_failed"
   | "assistant_output_blocked"
   | "realtime_safety_alert"
+  | "api_request_failed"
+  | "call_system_failure"
   | "gateway_started";
 
 export interface SafeLogFields {
   callSessionId?: string;
+  requestId?: string;
   state?: CallState;
   durationMs?: number;
   outcome?: "completed" | "failed" | "incomplete";
@@ -38,7 +41,8 @@ export interface SafeLogFields {
     | "fall_or_injury"
     | "chest_pain_or_breathing_complaint"
     | "explicit_help_request"
-    | "self_harm_or_suicide";
+    | "self_harm_or_suicide"
+    | "internal_error";
 }
 
 export interface SafeLogger {
