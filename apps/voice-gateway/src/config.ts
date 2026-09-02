@@ -3,7 +3,9 @@ import { z } from "zod";
 const e164PhoneNumber = z.string().regex(/^\+[1-9]\d{7,14}$/);
 
 const commonEnvironmentSchema = z.object({
-  HOST: z.string().min(1).default("127.0.0.1"),
+  // Bind to all interfaces by default so platform-provided PORTs (for example,
+  // Render) are reachable even when HOST is not configured explicitly.
+  HOST: z.string().min(1).default("0.0.0.0"),
   PORT: z.coerce.number().int().min(1).max(65_535).default(5_050),
   OPENAI_API_KEY: z.string().min(1),
   OPENAI_REALTIME_MODEL: z.string().min(1).default("gpt-realtime-2.1"),
