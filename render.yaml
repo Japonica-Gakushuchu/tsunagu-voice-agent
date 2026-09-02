@@ -30,6 +30,16 @@ services:
         value: https://tsunagu-mimamori.vercel.app/api/internal/observations
       - key: TSUNAGU_POST_CALL_ANALYSIS_ENABLED
         value: "true"
+      - key: TSUNAGU_DELIVERY_OUTBOX_MAX_ATTEMPTS
+        value: "10"
+      - key: TSUNAGU_DELIVERY_OUTBOX_BASE_DELAY_MS
+        value: "1000"
+      - key: TSUNAGU_DELIVERY_OUTBOX_MAX_DELAY_MS
+        value: "300000"
+      - key: TSUNAGU_DELIVERY_OUTBOX_POLL_INTERVAL_MS
+        value: "5000"
+      - key: TSUNAGU_DELIVERY_OUTBOX_BATCH_SIZE
+        value: "25"
 
       # Render prompts for these settings during the first Blueprint sync.
       # Never commit their values.

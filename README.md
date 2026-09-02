@@ -131,6 +131,12 @@ Render Dashboardで **New → Blueprint** を選び、このGitHubリポジト�
 
 `TSUNAGU_OBSERVATION_API_URL`、`TSUNAGU_POST_CALL_ANALYSIS_ENABLED`、`DATABASE_PATH`などのSecretではない本番値はBlueprintに定義済みです。CoreS3またはブラウザ端末も接続する場合だけ、Render Dashboardで32文字以上の`DEVICE_AUTH_TOKEN`を追加します。管理用Family APIを有効にする場合だけ、別の32文字以上の`FAMILY_API_TOKEN`を追加します。
 
+#### MIMORIAへの配信保証
+
+Observationとcall resultは、外部POSTを始める前に`DATABASE_PATH`と同じSQLiteの`delivery_outbox`へ保存されます。即時送信に成功すれば削除され、通信障害、429、5xxでは再起動時および5秒ごとのworkerが指数backoffとjitter付きで再送します。各POSTには安定した`Idempotency-Key`が付き、受信側の`event_id` / `conversation_id` upsertと合わせて重複反映を防ぎます。
+
+再送回数、初回・最大delay、poll間隔、1回のbatch件数は`TSUNAGU_DELIVERY_OUTBOX_*`で調整できます。既定は最大10回、1秒〜5分のbackoff、5秒poll、25件です。認証失敗など再送不能な4xx、または最大試行へ達した行は`dead_letter`としてSQLiteに残し、自動削除・自動再開しません。payloadには家族共有用の要約が含まれるため、Persistent Diskとbackupのアクセス権・保持期間をRestricted dataとして管理してください。認証key、会話全文、上流response本文はOutboxや一般ログへ保存しません。
+
 ### 2. 起動と疎通を確認する
 
 Deploy Logsでビルドと起動が成功したら、実際のRender URLで次を実行します。
@@ -151,7 +157,7 @@ Gatewayが返すTwiMLは、同じoriginの`wss://YOUR_RENDER_HOST/v1/twilio/medi
 
 ### 3. SQLiteの永続性
 
-本番BlueprintはPersistent Diskを`/opt/render/project/src/data`へmountし、SQLiteを`/opt/render/project/src/data/tsunagu.db`へ保存します。保持されるのはmount path配下だけです。評価artifactは同じdisk配下へ向けていますが、既定では保存を無効にしています。
+本番BlueprintはPersistent Diskを`/opt/render/project/src/data`へmountし、SQLiteを`/opt/render/project/src/data/tsunagu.db`へ保存します。通話後分析に加え、未配達・dead-letterのOutboxもこのDBへ保存されます。保持されるのはmount path配下だけです。評価artifactは同じdisk配下へ向けていますが、既定では保存を無効にしています。
 
 > [!WARNING]
 > Render Free Web ServiceではPersistent Diskを利用できず、SQLiteを含むローカルファイルは再デプロイ・再起動・spin downのたびに消えます。またidle時に停止するため、着信Webhookの常時受付にも適しません。無料検証用に`plan: free`へ変えて`disk`を外す場合、通話履歴とBaselineは保持されないものとして扱ってください。

@@ -3,6 +3,7 @@ import Database from "better-sqlite3";
 import type { SafeLogger } from "./safe-logger.js";
 
 const REQUEST_TIMEOUT_MS = 5_000;
+const INITIAL_DELIVERY_LEASE_MS = REQUEST_TIMEOUT_MS + 5_000;
 
 export type DeliveryKind = "observation" | "call_result";
 
@@ -215,12 +216,17 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
   async #deliver(
     delivery: OutboundDelivery,
   ): Promise<"delivered" | "queued" | "dead_letter"> {
-    const result = await this.#transport.send(delivery);
+    const staged = this.#stage(delivery);
+    if (!staged.inserted) {
+      return staged.row.status === "pending" ? "queued" : "dead_letter";
+    }
+
+    const result = await this.#attempt(delivery);
     if (result.ok) {
       this.#delete(delivery.idempotencyKey);
       return "delivered";
     }
-    const state = this.#recordFailure(delivery, result);
+    const state = this.#recordRetryFailure(staged.row, result);
     this.#logFailure(
       state.status === "pending"
         ? "delivery_outbox_queued"
@@ -263,7 +269,7 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
         continue;
       }
 
-      const result = await this.#transport.send(delivery);
+      const result = await this.#attempt(delivery);
       if (result.ok) {
         this.#delete(row.idempotency_key);
         this.#logger.info("delivery_outbox_retry_succeeded", {
@@ -285,54 +291,35 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
     }
   }
 
-  #recordFailure(
-    delivery: OutboundDelivery,
-    failure: Exclude<DeliveryAttemptResult, { ok: true }>,
-  ): { attemptCount: number; status: "pending" | "dead_letter" } {
-    const existing = this.#database.prepare(`
-      SELECT attempt_count, status
-      FROM delivery_outbox
-      WHERE idempotency_key = ?
-    `).get(delivery.idempotencyKey) as {
-      attempt_count: number;
-      status: "pending" | "dead_letter";
-    } | undefined;
-    if (existing?.status === "dead_letter") {
-      return { attemptCount: existing.attempt_count, status: "dead_letter" };
-    }
-    const attemptCount = (existing?.attempt_count ?? 0) + 1;
-    const status = this.#status(attemptCount, failure.retryable);
+  #stage(delivery: OutboundDelivery): { inserted: boolean; row: DeliveryRow } {
     const now = this.#now();
-    const nextAttemptAt = this.#iso(now + this.#retryDelay(attemptCount));
-    this.#database.prepare(`
-      INSERT INTO delivery_outbox (
-        idempotency_key, delivery_kind, payload_json, attempt_count, status,
-        next_attempt_at, last_error_code, last_http_status, created_at, updated_at
-      ) VALUES (
-        @idempotencyKey, @kind, @payloadJson, @attemptCount, @status,
-        @nextAttemptAt, @errorCode, @httpStatus, @now, @now
-      )
-      ON CONFLICT(idempotency_key) DO UPDATE SET
-        delivery_kind = excluded.delivery_kind,
-        payload_json = excluded.payload_json,
-        attempt_count = excluded.attempt_count,
-        status = excluded.status,
-        next_attempt_at = excluded.next_attempt_at,
-        last_error_code = excluded.last_error_code,
-        last_http_status = excluded.last_http_status,
-        updated_at = excluded.updated_at
-    `).run({
-      idempotencyKey: delivery.idempotencyKey,
-      kind: delivery.kind,
-      payloadJson: JSON.stringify(delivery.payload),
-      attemptCount,
-      status,
-      nextAttemptAt,
-      errorCode: failure.code,
-      httpStatus: failure.httpStatus ?? null,
-      now: this.#iso(now),
-    });
-    return { attemptCount, status };
+    return this.#database.transaction(() => {
+      const inserted = this.#database.prepare(`
+        INSERT INTO delivery_outbox (
+          idempotency_key, delivery_kind, payload_json, attempt_count, status,
+          next_attempt_at, last_error_code, last_http_status, created_at, updated_at
+        ) VALUES (
+          @idempotencyKey, @kind, @payloadJson, 0, 'pending',
+          @nextAttemptAt, 'not_attempted', NULL, @now, @now
+        )
+        ON CONFLICT(idempotency_key) DO NOTHING
+      `).run({
+        idempotencyKey: delivery.idempotencyKey,
+        kind: delivery.kind,
+        payloadJson: JSON.stringify(delivery.payload),
+        nextAttemptAt: this.#iso(now + INITIAL_DELIVERY_LEASE_MS),
+        now: this.#iso(now),
+      }).changes === 1;
+
+      const row = this.#database.prepare(`
+        SELECT idempotency_key, delivery_kind, payload_json, attempt_count,
+               status, next_attempt_at
+        FROM delivery_outbox
+        WHERE idempotency_key = ?
+      `).get(delivery.idempotencyKey) as DeliveryRow | undefined;
+      if (!row) throw new Error("Failed to stage delivery");
+      return { inserted, row };
+    })();
   }
 
   #recordRetryFailure(
@@ -404,6 +391,20 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
     else this.#logger.error(event, fields);
   }
 
+  async #attempt(delivery: OutboundDelivery): Promise<DeliveryAttemptResult> {
+    try {
+      return await this.#transport.send(delivery);
+    } catch {
+      return {
+        ok: false,
+        code: delivery.kind === "observation"
+          ? "observation_request_failed"
+          : "call_result_request_failed",
+        retryable: true,
+      };
+    }
+  }
+
   async #track<T>(operation: Promise<T>): Promise<T> {
     this.#active.add(operation);
     try {
@@ -427,7 +428,7 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
         idempotency_key TEXT PRIMARY KEY,
         delivery_kind TEXT NOT NULL CHECK(delivery_kind IN ('observation','call_result')),
         payload_json TEXT NOT NULL,
-        attempt_count INTEGER NOT NULL CHECK(attempt_count >= 1),
+        attempt_count INTEGER NOT NULL CHECK(attempt_count >= 0),
         status TEXT NOT NULL CHECK(status IN ('pending','dead_letter')),
         next_attempt_at TEXT NOT NULL,
         last_error_code TEXT NOT NULL,

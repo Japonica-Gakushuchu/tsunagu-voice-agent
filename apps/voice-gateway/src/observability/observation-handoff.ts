@@ -8,6 +8,12 @@ import type {
 import type { ConversationTranscriptReadyV1 } from "../../../../packages/contracts/src/conversation-transcript-ready-v1.js";
 import type { FamilyContextInteraction } from "../analysis/family-context-analyzer.js";
 import type { SubjectIdentityV1 } from "../../../../packages/contracts/src/subject-identity-v1.js";
+import {
+  HandoffHttpTransport,
+  type DeliveryErrorCode,
+  type OutboundDelivery,
+  type ReliableDeliveryPort,
+} from "./delivery-outbox.js";
 
 const REQUEST_TIMEOUT_MS = 5_000;
 
@@ -78,10 +84,7 @@ export class ObservationHandoffError extends Error {
 
 export type ObservationHandoffErrorCode =
   | "missing_subject"
-  | "observation_request_failed"
-  | "observation_http_error"
-  | "call_result_request_failed"
-  | "call_result_http_error"
+  | DeliveryErrorCode
   | "family_context_request_failed"
   | "family_context_http_error"
   | "senior_engagement_request_failed"
@@ -89,13 +92,22 @@ export type ObservationHandoffErrorCode =
 
 export class ObservationHandoff {
   readonly #config: ObservationHandoffConfig;
+  readonly #transport: HandoffHttpTransport;
+  readonly #delivery: ReliableDeliveryPort | undefined;
   readonly #fetch: typeof fetch;
 
   constructor(
     config: ObservationHandoffConfig,
-    options: { fetchImpl?: typeof fetch } = {},
+    options: {
+      fetchImpl?: typeof fetch;
+      delivery?: ReliableDeliveryPort;
+    } = {},
   ) {
     this.#config = config;
+    this.#transport = new HandoffHttpTransport(config, {
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    });
+    this.#delivery = options.delivery;
     this.#fetch = options.fetchImpl ?? fetch;
   }
 
@@ -166,43 +178,25 @@ export class ObservationHandoff {
       : input.analysis.status === "attention"
         ? `少し気になる内容があります。${familySummary}`
         : `確認できた範囲では普段通りの様子です。${familySummary}`;
-    const callResultUrl = new URL(this.#config.apiUrl);
-    callResultUrl.pathname = "/api/internal/call-results";
-
-    let response: Response;
-    try {
-      response = await this.#fetch(callResultUrl, {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${this.#config.ingestKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          event_version: "call.result.v1",
-          conversation_id: input.callSessionId,
-          family_id: subject.family_id,
-          person_id: subject.person_id,
-          started_at: input.startedAt,
-          ended_at: input.endedAt,
-          summary: familySummary,
-          overall_status: input.analysis.status === "review_required"
-            ? "review"
-            : input.analysis.status,
-          daily_state: dailyState,
-          ai_insight: this.#truncate(aiInsight, 2_000),
-          family_summary: familySummary,
-        }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-    } catch {
-      throw new ObservationHandoffError("call_result_request_failed");
-    }
-    if (!response.ok) {
-      throw new ObservationHandoffError("call_result_http_error", {
-        httpStatus: response.status,
-      });
-    }
+    await this.#deliver({
+      kind: "call_result",
+      idempotencyKey: `call-result:${input.callSessionId}`,
+      payload: {
+        event_version: "call.result.v1",
+        conversation_id: input.callSessionId,
+        family_id: subject.family_id,
+        person_id: subject.person_id,
+        started_at: input.startedAt,
+        ended_at: input.endedAt,
+        summary: familySummary,
+        overall_status: input.analysis.status === "review_required"
+          ? "review"
+          : input.analysis.status,
+        daily_state: dailyState,
+        ai_insight: this.#truncate(aiInsight, 2_000),
+        family_summary: familySummary,
+      },
+    });
   }
 
   async sendFamilyContextInteractions(input: {
@@ -324,16 +318,10 @@ export class ObservationHandoff {
     observations: readonly PublishableObservation[],
   ): Promise<void> {
     await Promise.all(observations.map(async (observation) => {
-      let response: Response;
-      try {
-        response = await this.#fetch(this.#config.apiUrl, {
-          method: "POST",
-          headers: {
-            Accept: "application/json",
-            Authorization: `Bearer ${this.#config.ingestKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
+      await this.#deliver({
+        kind: "observation",
+        idempotencyKey: `observation:${observation.eventId}`,
+        payload: {
             event_id: observation.eventId,
             event_version: "observation.created.v1",
             family_id: subject.family_id,
@@ -342,18 +330,24 @@ export class ObservationHandoff {
             source: "self_reported",
             summary: observation.summary,
             observed_at: observation.observedAt,
-          }),
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        });
-      } catch {
-        throw new ObservationHandoffError("observation_request_failed");
-      }
-      if (!response.ok) {
-        throw new ObservationHandoffError("observation_http_error", {
-          httpStatus: response.status,
-        });
-      }
+        },
+      });
     }));
+  }
+
+  async #deliver(delivery: OutboundDelivery): Promise<void> {
+    if (this.#delivery) {
+      await this.#delivery.deliver(delivery);
+      return;
+    }
+    const result = await this.#transport.send(delivery);
+    if (!result.ok) {
+      throw new ObservationHandoffError(result.code, {
+        ...(result.httpStatus === undefined
+          ? {}
+          : { httpStatus: result.httpStatus }),
+      });
+    }
   }
 
   #subject(subject: SubjectIdentityV1 | undefined): SubjectIdentityV1 {

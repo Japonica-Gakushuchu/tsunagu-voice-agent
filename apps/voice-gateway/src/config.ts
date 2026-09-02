@@ -72,6 +72,36 @@ const environmentSchema = z.object({
   TSUNAGU_POST_CALL_ANALYSIS_ENABLED: z
     .enum(["true", "false"])
     .default("false"),
+  TSUNAGU_DELIVERY_OUTBOX_MAX_ATTEMPTS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(10),
+  TSUNAGU_DELIVERY_OUTBOX_BASE_DELAY_MS: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .max(60_000)
+    .default(1_000),
+  TSUNAGU_DELIVERY_OUTBOX_MAX_DELAY_MS: z.coerce
+    .number()
+    .int()
+    .min(1_000)
+    .max(3_600_000)
+    .default(300_000),
+  TSUNAGU_DELIVERY_OUTBOX_POLL_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(250)
+    .max(300_000)
+    .default(5_000),
+  TSUNAGU_DELIVERY_OUTBOX_BATCH_SIZE: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(500)
+    .default(25),
   DATABASE_PATH: z.string().min(1).default("data/tsunagu.db"),
   FAMILY_API_TOKEN: z.preprocess(
     (value) => value === "" ? undefined : value,
@@ -125,6 +155,16 @@ const environmentSchema = z.object({
       message: "post-call analysis requires a destination and participant identity configuration",
     });
   }
+  if (
+    value.TSUNAGU_DELIVERY_OUTBOX_BASE_DELAY_MS
+    > value.TSUNAGU_DELIVERY_OUTBOX_MAX_DELAY_MS
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["TSUNAGU_DELIVERY_OUTBOX_BASE_DELAY_MS"],
+      message: "the base retry delay must not exceed the maximum retry delay",
+    });
+  }
 });
 
 export interface VoiceGatewayConfig {
@@ -158,6 +198,13 @@ export interface VoiceGatewayConfig {
     apiToken: string;
   };
   databasePath: string;
+  deliveryOutbox: {
+    maxAttempts: number;
+    baseDelayMs: number;
+    maxDelayMs: number;
+    pollIntervalMs: number;
+    batchSize: number;
+  };
   familyApiToken?: string;
   deviceAuthToken?: string;
 }
@@ -266,6 +313,13 @@ export function loadVoiceGatewayConfig(
     postCallAnalysisEnabled:
       result.data.TSUNAGU_POST_CALL_ANALYSIS_ENABLED === "true",
     databasePath: result.data.DATABASE_PATH,
+    deliveryOutbox: {
+      maxAttempts: result.data.TSUNAGU_DELIVERY_OUTBOX_MAX_ATTEMPTS,
+      baseDelayMs: result.data.TSUNAGU_DELIVERY_OUTBOX_BASE_DELAY_MS,
+      maxDelayMs: result.data.TSUNAGU_DELIVERY_OUTBOX_MAX_DELAY_MS,
+      pollIntervalMs: result.data.TSUNAGU_DELIVERY_OUTBOX_POLL_INTERVAL_MS,
+      batchSize: result.data.TSUNAGU_DELIVERY_OUTBOX_BATCH_SIZE,
+    },
     ...(result.data.FAMILY_API_TOKEN
       ? { familyApiToken: result.data.FAMILY_API_TOKEN }
       : {}),

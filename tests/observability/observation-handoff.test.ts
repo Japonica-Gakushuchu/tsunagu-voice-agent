@@ -5,6 +5,7 @@ import { createConversationTranscriptReadyV1 } from "../../packages/contracts/sr
 import {
   ObservationHandoff,
 } from "../../apps/voice-gateway/src/observability/observation-handoff.js";
+import type { OutboundDelivery } from "../../apps/voice-gateway/src/observability/delivery-outbox.js";
 import { createAnalysisFixture } from "../helpers/analysis-fixture.js";
 
 const event: ConversationUxMetricsV1 = {
@@ -313,5 +314,51 @@ describe("ObservationHandoff", () => {
       conversation_id: event.data.call_session_id,
     });
     expect(JSON.stringify(body)).not.toMatch(/transcript|evidence|元発話/iu);
+  });
+
+  it("hands observations and call results to durable delivery without failing analysis", async () => {
+    const deliveries: OutboundDelivery[] = [];
+    const handoff = new ObservationHandoff(config, {
+      delivery: {
+        async deliver(outbound) {
+          deliveries.push(outbound);
+          return "queued";
+        },
+      },
+    });
+    const analysis = createAnalysisFixture();
+    analysis.dailyState.meal = {
+      status: "reported_state",
+      summary: "昼食を食べたとの申告がありました",
+      evidence: [],
+      conflictingEvidence: false,
+    };
+
+    await expect(handoff.sendAnalysis({
+      callSessionId: event.data.call_session_id,
+      occurredAt: event.occurred_at,
+      analysis,
+    })).resolves.toBe(1);
+    await expect(handoff.sendCallResult({
+      callSessionId: event.data.call_session_id,
+      startedAt: "2026-09-01T02:55:00.000Z",
+      endedAt: event.occurred_at,
+      analysis,
+    })).resolves.toBeUndefined();
+
+    expect(deliveries.map(({ kind, idempotencyKey }) => ({
+      kind,
+      idempotencyKey,
+    }))).toEqual([
+      {
+        kind: "observation",
+        idempotencyKey:
+          `observation:${event.data.call_session_id}:analysis:meal`,
+      },
+      {
+        kind: "call_result",
+        idempotencyKey: `call-result:${event.data.call_session_id}`,
+      },
+    ]);
   });
 });

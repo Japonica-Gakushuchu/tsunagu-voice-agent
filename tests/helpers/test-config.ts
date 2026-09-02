@@ -24,6 +24,13 @@ export function createTestConfig(): VoiceGatewayConfig {
     maxCallDurationMs: 330_000,
     postCallAnalysisEnabled: false,
     databasePath: "data/test.db",
+    deliveryOutbox: {
+      maxAttempts: 10,
+      baseDelayMs: 1_000,
+      maxDelayMs: 300_000,
+      pollIntervalMs: 5_000,
+      batchSize: 25,
+    },
     deviceAuthToken: "test-device-token-at-least-32-chars",
   };
 }

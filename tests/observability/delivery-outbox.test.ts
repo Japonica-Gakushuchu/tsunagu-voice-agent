@@ -178,7 +178,9 @@ describe("PersistentDeliveryOutbox", () => {
     });
 
     await outbox.deliver(delivery);
+    await expect(outbox.deliver(delivery)).resolves.toBe("queued");
     expect(outbox.stats().pending).toBe(1);
+    expect(transport.deliveries).toHaveLength(1);
     now += 499;
     await outbox.flushDue();
     expect(transport.deliveries).toHaveLength(1);
@@ -194,6 +196,50 @@ describe("PersistentDeliveryOutbox", () => {
     expect(transport.deliveries).toHaveLength(3);
     expect(outbox.stats()).toEqual({ pending: 0, deadLetter: 0 });
     await outbox.stop();
+  });
+
+  it("commits the pending row before the initial network request", async () => {
+    const path = databasePath();
+    let now = Date.parse("2026-09-02T00:00:00.000Z");
+    let releaseInitial: (() => void) | undefined;
+    const initialWait = new Promise<void>((resolve) => {
+      releaseInitial = resolve;
+    });
+    let initialCalls = 0;
+    const firstTransport: DeliveryTransport = {
+      async send(): Promise<DeliveryAttemptResult> {
+        initialCalls += 1;
+        await initialWait;
+        return { ok: true };
+      },
+    };
+    const first = new PersistentDeliveryOutbox(config(path), {
+      transport: firstTransport,
+      logger: new RecordingLogger(),
+      now: () => now,
+      random: () => 1,
+    });
+
+    const inFlight = first.deliver(delivery);
+    await vi.waitFor(() => expect(initialCalls).toBe(1));
+    expect(first.stats()).toEqual({ pending: 1, deadLetter: 0 });
+
+    now += 10_000;
+    const restartedTransport = new SequenceTransport([{ ok: true }]);
+    const restarted = new PersistentDeliveryOutbox(config(path), {
+      transport: restartedTransport,
+      logger: new RecordingLogger(),
+      now: () => now,
+      random: () => 1,
+    });
+    await restarted.flushDue();
+    expect(restartedTransport.deliveries).toEqual([delivery]);
+    expect(restarted.stats()).toEqual({ pending: 0, deadLetter: 0 });
+
+    releaseInitial?.();
+    await inFlight;
+    await restarted.stop();
+    await first.stop();
   });
 
   it("keeps permanent failures and exhausted retries as dead letters", async () => {

@@ -22,6 +22,39 @@ describe("Voice Gateway conversation configuration", () => {
       display_name: "みつこさん",
       recent_topics: ["庭でトマトを育てている"],
     });
+    expect(config.deliveryOutbox).toEqual({
+      maxAttempts: 10,
+      baseDelayMs: 1_000,
+      maxDelayMs: 300_000,
+      pollIntervalMs: 5_000,
+      batchSize: 25,
+    });
+  });
+
+  it("validates delivery Outbox retry settings", () => {
+    const config = loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_DELIVERY_OUTBOX_MAX_ATTEMPTS: "4",
+      TSUNAGU_DELIVERY_OUTBOX_BASE_DELAY_MS: "500",
+      TSUNAGU_DELIVERY_OUTBOX_MAX_DELAY_MS: "5000",
+      TSUNAGU_DELIVERY_OUTBOX_POLL_INTERVAL_MS: "750",
+      TSUNAGU_DELIVERY_OUTBOX_BATCH_SIZE: "12",
+    });
+    expect(config.deliveryOutbox).toEqual({
+      maxAttempts: 4,
+      baseDelayMs: 500,
+      maxDelayMs: 5_000,
+      pollIntervalMs: 750,
+      batchSize: 12,
+    });
+
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_DELIVERY_OUTBOX_BASE_DELAY_MS: "6000",
+      TSUNAGU_DELIVERY_OUTBOX_MAX_DELAY_MS: "5000",
+    })).toThrowError(
+      new ConfigurationError(["TSUNAGU_DELIVERY_OUTBOX_BASE_DELAY_MS"]),
+    );
   });
 
   it("accepts Render's public bind address and injected port", () => {

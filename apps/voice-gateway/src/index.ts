@@ -12,13 +12,31 @@ import {
   ObservationHandoff,
   ObservationHandoffError,
 } from "./observability/observation-handoff.js";
+import {
+  HandoffHttpTransport,
+  PersistentDeliveryOutbox,
+} from "./observability/delivery-outbox.js";
 import { buildVoiceGateway } from "./server.js";
 
 async function main(): Promise<void> {
   const config = loadVoiceGatewayConfig();
   const logger = new ConsoleSafeLogger();
+  const databasePath = resolve(process.cwd(), config.databasePath);
+  let deliveryOutbox: PersistentDeliveryOutbox | undefined;
+  if (config.observationHandoff) {
+    await mkdir(dirname(databasePath), { recursive: true });
+    deliveryOutbox = new PersistentDeliveryOutbox({
+      databasePath,
+      ...config.deliveryOutbox,
+    }, {
+      transport: new HandoffHttpTransport(config.observationHandoff),
+      logger,
+    });
+  }
   const observationHandoff = config.observationHandoff
-    ? new ObservationHandoff(config.observationHandoff)
+    ? new ObservationHandoff(config.observationHandoff, {
+        ...(deliveryOutbox ? { delivery: deliveryOutbox } : {}),
+      })
     : undefined;
   let analysisStore: AnalysisStore | undefined;
   let postCallAnalysis: PostCallAnalysisCoordinator | undefined;
@@ -27,7 +45,6 @@ async function main(): Promise<void> {
     && config.observationHandoff
     && observationHandoff
   ) {
-    const databasePath = resolve(process.cwd(), config.databasePath);
     await mkdir(dirname(databasePath), { recursive: true });
     analysisStore = new AnalysisStore(databasePath);
     postCallAnalysis = new PostCallAnalysisCoordinator({
@@ -121,8 +138,24 @@ async function main(): Promise<void> {
     },
   });
   await app.listen({ host: config.host, port: config.port });
+  deliveryOutbox?.start();
+  let shutdownStarted = false;
   const shutdown = (): void => {
-    void app.close().finally(() => analysisStore?.close());
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+    void app.close()
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          await deliveryOutbox?.stop();
+        } finally {
+          analysisStore?.close();
+        }
+      })
+      .catch(() => {
+        console.error("Voice Gateway graceful shutdown failed.");
+        process.exitCode = 1;
+      });
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);

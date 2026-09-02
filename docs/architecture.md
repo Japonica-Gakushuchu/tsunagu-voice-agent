@@ -251,13 +251,15 @@ inbound `From` / outbound `To` をallowlist内の人物マップでopaqueな
 - `notification_candidate.created.v1`
 - `consent.required.v1`
 
-イベントは個人情報を最小化し、`subject_id` は共有するopaque ID、本文は家族側が必要な範囲だけ取得できる設計にします。at-least-once deliveryを前提に、consumer側で `event_id` による重複排除を行います。
+イベントは個人情報を最小化し、`subject_id` は共有するopaque ID、本文は家族側が必要な範囲だけ取得できる設計にします。at-least-once deliveryを前提に、Observationは`event_id`、call resultは`conversation_id`を安定した冪等キーとしてconsumer側でも重複排除します。同じ値を`Idempotency-Key` headerにも設定します。
+
+Voice Agentはネットワーク送信の**前**に共有payloadをSQLiteの`delivery_outbox`へcommitします。即時送信に成功した行は削除し、通信失敗、HTTP 408/425/429/5xxは指数backoffとjitterを付けて再送します。再起動時と稼働中の定期workerが期限到来行を拾います。その他の4xxと最大試行回数へ到達した行は自動再送せず`dead_letter`として保持し、原因修正と監査の対象にします。認証keyやresponse本文はDBにも一般ログにも保存しません。
 
 ### 4.11 Runtime and Persistence
 
 PoCの常時稼働先は、HTTP Webhookと双方向WebSocketを同じNode.jsプロセスで扱えるRender Web Serviceとします。FastifyはRenderが注入する`PORT`を使い、`HOST=0.0.0.0`で待ち受けます。`GET /health`は外部依存を呼ばないLiveness endpointです。
 
-通話後分析のSQLiteはPersistent Disk配下だけへ保存します。SQLiteとdiskの排他条件に合わせて1インスタンスとし、複数インスタンスが必要になる前に管理DBへ移行します。Free Web Serviceの一時filesystemは履歴やBaselineを保持できないため、本番構成には使用しません。
+通話後分析と配信OutboxのSQLiteはPersistent Disk配下だけへ保存します。Outboxには家族共有用に最小化した要約が配送完了まで残るため、disk自体をRestricted dataとして扱います。SQLiteとdiskの排他条件に合わせて1インスタンスとし、複数インスタンスが必要になる前に管理DBへ移行します。Free Web Serviceの一時filesystemは履歴、Baseline、未配達イベントを保持できないため、本番構成には使用しません。
 
 ## 5. Data Ownership
 
@@ -279,7 +281,8 @@ PoCの常時稼働先は、HTTP Webhookと双方向WebSocketを同じNode.jsプ�
 | transcript欠落 | 該当ObservationとBaseline更新をskip |
 | 音声品質不良 | featureを `unavailable` にし、変化として扱わない |
 | 抽出schema不正 | quarantineし、通知候補を作らない |
-| 家族側停止 | 送信失敗を安全な集計ログへ残す。同じ通話IDの冪等再送で重複を防ぐ |
+| 家族側停止 | 送信前にSQLite Outboxへ保存し、指数backoffで再送。同じ通話IDの冪等keyで重複を防ぐ |
+| 家族側の永続的4xx / 再送上限 | payloadを`dead_letter`として隔離し、本文を一般ログへ出さず運用確認へ戻す |
 | 同意不明 | 分析・共有を停止し、同意確認イベントのみ生成 |
 | Safety ruleの競合 | より慎重な定型文を選び、人の確認へ戻す |
 
