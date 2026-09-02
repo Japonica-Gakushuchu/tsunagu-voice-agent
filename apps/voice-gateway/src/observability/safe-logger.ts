@@ -42,6 +42,8 @@ export type SafeLogEvent =
   | "delivery_outbox_retry_succeeded"
   | "delivery_outbox_retry_failed"
   | "delivery_outbox_dead_lettered"
+  | "retention_sweep_completed"
+  | "retention_sweep_failed"
   | "media_stream_rejected"
   | "realtime_provider_failed"
   | "gateway_started"
@@ -115,6 +117,9 @@ export interface SafeLogFields {
   deliveryKind?: DeliveryKind;
   deliveryErrorCode?: DeliveryErrorCode;
   attemptCount?: number;
+  deletedConversationCount?: number;
+  deletedDeadLetterCount?: number;
+  protectedPendingCount?: number;
   outcome?: "completed" | "failed" | "incomplete";
   providerErrorType?: RealtimeProviderErrorType;
   providerErrorCode?: RealtimeProviderErrorCode;

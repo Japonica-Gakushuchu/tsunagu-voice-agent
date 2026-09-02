@@ -17,6 +17,7 @@ import type {
   SafeLogFields,
   SafeLogger,
 } from "../../apps/voice-gateway/src/observability/safe-logger.js";
+import { createPlaintextTestCipher } from "../helpers/test-cipher.js";
 
 const delivery: OutboundDelivery = {
   kind: "observation",
@@ -137,6 +138,7 @@ describe("PersistentDeliveryOutbox", () => {
     const first = new PersistentDeliveryOutbox(config(path), {
       transport: firstTransport,
       logger: new RecordingLogger(),
+      cipher: createPlaintextTestCipher(),
       now: () => now,
       random: () => 1,
     });
@@ -150,6 +152,7 @@ describe("PersistentDeliveryOutbox", () => {
     const restarted = new PersistentDeliveryOutbox(config(path), {
       transport: retryTransport,
       logger: new RecordingLogger(),
+      cipher: createPlaintextTestCipher(),
       now: () => now,
       random: () => 1,
     });
@@ -173,6 +176,7 @@ describe("PersistentDeliveryOutbox", () => {
     const outbox = new PersistentDeliveryOutbox(config(path), {
       transport,
       logger: new RecordingLogger(),
+      cipher: createPlaintextTestCipher(),
       now: () => now,
       random: () => 0,
     });
@@ -216,6 +220,7 @@ describe("PersistentDeliveryOutbox", () => {
     const first = new PersistentDeliveryOutbox(config(path), {
       transport: firstTransport,
       logger: new RecordingLogger(),
+      cipher: createPlaintextTestCipher(),
       now: () => now,
       random: () => 1,
     });
@@ -229,6 +234,7 @@ describe("PersistentDeliveryOutbox", () => {
     const restarted = new PersistentDeliveryOutbox(config(path), {
       transport: restartedTransport,
       logger: new RecordingLogger(),
+      cipher: createPlaintextTestCipher(),
       now: () => now,
       random: () => 1,
     });
@@ -252,6 +258,7 @@ describe("PersistentDeliveryOutbox", () => {
     const permanent = new PersistentDeliveryOutbox(config(databasePath()), {
       transport: permanentTransport,
       logger: new RecordingLogger(),
+      cipher: createPlaintextTestCipher(),
     });
     const callResult: OutboundDelivery = {
       kind: "call_result",
@@ -273,6 +280,7 @@ describe("PersistentDeliveryOutbox", () => {
     }), {
       transport: retryTransport,
       logger: new RecordingLogger(),
+      cipher: createPlaintextTestCipher(),
       now: () => now,
       random: () => 1,
     });
@@ -306,6 +314,7 @@ describe("PersistentDeliveryOutbox", () => {
     }), {
       transport,
       logger,
+      cipher: createPlaintextTestCipher(),
       now: () => now,
       random: () => 1,
     });

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -6,6 +7,8 @@ import {
 } from "../apps/voice-gateway/src/config.js";
 
 const requiredEnvironment: NodeJS.ProcessEnv = {
+  NODE_ENV: "test",
+  TSUNAGU_ALLOW_PLAINTEXT_STORAGE: "true",
   PUBLIC_BASE_URL: "https://voice.example.test",
   TWILIO_AUTH_TOKEN: "test-token",
   TWILIO_ALLOWED_PHONE_NUMBERS: "+815000000001",
@@ -29,6 +32,80 @@ describe("Voice Gateway conversation configuration", () => {
       pollIntervalMs: 5_000,
       batchSize: 25,
     });
+    expect(config.storageSecurity).toEqual({
+      allowPlaintextStorage: true,
+      allowLegacyPlaintextRead: false,
+    });
+    expect(config.retention).toEqual({
+      conversationDays: 30,
+      deadLetterDays: 30,
+      sweepIntervalMs: 21_600_000,
+    });
+  });
+
+  it("requires encryption and explicit retention in production", () => {
+    const production = {
+      ...requiredEnvironment,
+      NODE_ENV: "production",
+      TSUNAGU_ALLOW_PLAINTEXT_STORAGE: "false",
+    };
+    expect(() => loadVoiceGatewayConfig(production)).toThrowError(
+      new ConfigurationError([
+        "DATA_ENCRYPTION_KEY",
+        "TSUNAGU_CONVERSATION_RETENTION_DAYS",
+        "TSUNAGU_DEAD_LETTER_RETENTION_DAYS",
+      ]),
+    );
+
+    const key = randomBytes(32).toString("base64");
+    const config = loadVoiceGatewayConfig({
+      ...production,
+      DATA_ENCRYPTION_KEY: key,
+      TSUNAGU_CONVERSATION_RETENTION_DAYS: "45",
+      TSUNAGU_DEAD_LETTER_RETENTION_DAYS: "14",
+      TSUNAGU_RETENTION_SWEEP_INTERVAL_MS: "3600000",
+    });
+    expect(config.storageSecurity).toMatchObject({
+      encryptionKey: key,
+      allowPlaintextStorage: false,
+    });
+    expect(config.retention).toEqual({
+      conversationDays: 45,
+      deadLetterDays: 14,
+      sweepIntervalMs: 3_600_000,
+    });
+  });
+
+  it("allows plaintext outside production only through an explicit flag", () => {
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_ALLOW_PLAINTEXT_STORAGE: undefined,
+    })).toThrowError(
+      new ConfigurationError(["TSUNAGU_ALLOW_PLAINTEXT_STORAGE"]),
+    );
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      NODE_ENV: "production",
+      DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+      TSUNAGU_ALLOW_PLAINTEXT_STORAGE: "true",
+      TSUNAGU_CONVERSATION_RETENTION_DAYS: "30",
+      TSUNAGU_DEAD_LETTER_RETENTION_DAYS: "30",
+    })).toThrowError(
+      new ConfigurationError(["TSUNAGU_ALLOW_PLAINTEXT_STORAGE"]),
+    );
+  });
+
+  it("rejects malformed encryption keys and retention values", () => {
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      DATA_ENCRYPTION_KEY: "not-a-32-byte-key",
+    })).toThrowError(new ConfigurationError(["DATA_ENCRYPTION_KEY"]));
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_CONVERSATION_RETENTION_DAYS: "0",
+    })).toThrowError(
+      new ConfigurationError(["TSUNAGU_CONVERSATION_RETENTION_DAYS"]),
+    );
   });
 
   it("validates delivery Outbox retry settings", () => {

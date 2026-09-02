@@ -12,6 +12,7 @@
     "analyze": "node --import tsx apps/voice-gateway/src/analysis/transcript-analysis-poc.ts",
     "db:setup": "node --import tsx apps/voice-gateway/src/database/setup.ts",
     "db:seed": "node --import tsx apps/voice-gateway/src/database/seed.ts",
+    "db:protect-existing": "node --import tsx apps/voice-gateway/src/database/protect-existing-data.ts",
     "dev": "node --import tsx apps/voice-gateway/src/index.ts",
     "e2e:family-context:synthetic": "node --import tsx scripts/simulate-family-context-loop.ts",
     "handoff:analysis": "node --import tsx scripts/export-analysis-handoff.ts",

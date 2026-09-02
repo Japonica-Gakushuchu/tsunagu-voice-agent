@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 
+import type { SensitiveDataCipher } from "../security/sensitive-data-cipher.js";
 import type { SafeLogger } from "./safe-logger.js";
 
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -120,6 +121,7 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
   readonly #database: Database.Database;
   readonly #transport: DeliveryTransport;
   readonly #logger: SafeLogger;
+  readonly #cipher: SensitiveDataCipher;
   readonly #config: DeliveryOutboxConfig;
   readonly #now: () => number;
   readonly #random: () => number;
@@ -134,6 +136,7 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
     dependencies: {
       transport: DeliveryTransport;
       logger: SafeLogger;
+      cipher: SensitiveDataCipher;
       now?: () => number;
       random?: () => number;
     },
@@ -141,6 +144,7 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
     this.#config = config;
     this.#transport = dependencies.transport;
     this.#logger = dependencies.logger;
+    this.#cipher = dependencies.cipher;
     this.#now = dependencies.now ?? Date.now;
     this.#random = dependencies.random ?? Math.random;
     this.#database = new Database(config.databasePath);
@@ -148,6 +152,12 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
     this.#database.pragma("foreign_keys = ON");
     this.#database.pragma("busy_timeout = 5000");
     this.#migrate();
+    try {
+      this.#assertReadableSensitiveData();
+    } catch (error) {
+      this.#database.close();
+      throw error;
+    }
   }
 
   start(): void {
@@ -251,7 +261,10 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
     for (const row of rows) {
       let delivery: OutboundDelivery;
       try {
-        const parsed = JSON.parse(row.payload_json) as unknown;
+        const parsed = JSON.parse(this.#cipher.reveal(
+          row.payload_json,
+          this.#payloadContext(row.idempotency_key),
+        )) as unknown;
         if (!isRecord(parsed)) throw new Error("invalid payload");
         delivery = {
           kind: row.delivery_kind,
@@ -306,7 +319,10 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
       `).run({
         idempotencyKey: delivery.idempotencyKey,
         kind: delivery.kind,
-        payloadJson: JSON.stringify(delivery.payload),
+        payloadJson: this.#cipher.protect(
+          JSON.stringify(delivery.payload),
+          this.#payloadContext(delivery.idempotencyKey),
+        ),
         nextAttemptAt: this.#iso(now + INITIAL_DELIVERY_LEASE_MS),
         now: this.#iso(now),
       }).changes === 1;
@@ -368,6 +384,55 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
     this.#database.prepare(
       "DELETE FROM delivery_outbox WHERE idempotency_key = ?",
     ).run(idempotencyKey);
+  }
+
+  countUnprotectedPayloads(): number {
+    const rows = this.#database.prepare(
+      "SELECT payload_json FROM delivery_outbox",
+    ).all() as { payload_json: string }[];
+    return rows.filter((row) => !this.#cipher.isProtected(row.payload_json)).length;
+  }
+
+  reencryptSensitiveData(): number {
+    if (!this.#cipher.encryptionEnabled) {
+      throw new Error("Outbox encryption is not enabled");
+    }
+    const rows = this.#database.prepare(
+      "SELECT idempotency_key, payload_json FROM delivery_outbox",
+    ).all() as Array<{ idempotency_key: string; payload_json: string }>;
+    let count = 0;
+    this.#database.transaction(() => {
+      for (const row of rows) {
+        if (this.#cipher.isProtected(row.payload_json)) continue;
+        const context = this.#payloadContext(row.idempotency_key);
+        const plaintext = this.#cipher.reveal(row.payload_json, context);
+        this.#database.prepare(
+          "UPDATE delivery_outbox SET payload_json = ? WHERE idempotency_key = ?",
+        ).run(this.#cipher.protect(plaintext, context), row.idempotency_key);
+        count += 1;
+      }
+    })();
+    return count;
+  }
+
+  #payloadContext(idempotencyKey: string): string {
+    return `delivery_outbox.payload_json:${idempotencyKey}`;
+  }
+
+  #assertReadableSensitiveData(): void {
+    const rows = this.#database.prepare(
+      "SELECT idempotency_key, payload_json FROM delivery_outbox",
+    ).all() as Array<{ idempotency_key: string; payload_json: string }>;
+    for (const row of rows) {
+      if (this.#cipher.isProtected(row.payload_json)) {
+        this.#cipher.reveal(
+          row.payload_json,
+          this.#payloadContext(row.idempotency_key),
+        );
+      } else if (!this.#cipher.acceptsLegacyPlaintext) {
+        throw new Error("Outbox contains unprotected sensitive data");
+      }
+    }
   }
 
   #logFailure(
@@ -438,8 +503,12 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
       );
       CREATE INDEX IF NOT EXISTS idx_delivery_outbox_due
         ON delivery_outbox(status, next_attempt_at);
+      CREATE INDEX IF NOT EXISTS idx_delivery_outbox_retention
+        ON delivery_outbox(status, julianday(updated_at));
       INSERT OR IGNORE INTO schema_migrations(version, applied_at)
         VALUES (4, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at)
+        VALUES (6, CURRENT_TIMESTAMP);
     `);
   }
 }

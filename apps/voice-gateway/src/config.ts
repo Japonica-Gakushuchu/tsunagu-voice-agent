@@ -8,10 +8,104 @@ import {
   type MockMemory,
 } from "../../../packages/conversation/src/tsunagu-conversation.js";
 import type { SubjectIdentityV1 } from "../../../packages/contracts/src/subject-identity-v1.js";
+import {
+  isValidEncryptionKey,
+  type SensitiveDataCipherConfig,
+} from "./security/sensitive-data-cipher.js";
 
 const e164PhoneNumber = z.string().regex(/^\+[1-9]\d{7,14}$/);
 
+const optionalEncryptionKey = z.preprocess(
+  (value) => value === "" ? undefined : value,
+  z.string().refine(isValidEncryptionKey, "must be a canonical base64-encoded 32-byte key").optional(),
+);
+const optionalRetentionDays = z.preprocess(
+  (value) => value === "" ? undefined : value,
+  z.coerce.number().int().min(1).max(365).optional(),
+);
+const storageEnvironmentFields = {
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  DATA_ENCRYPTION_KEY: optionalEncryptionKey,
+  TSUNAGU_ALLOW_PLAINTEXT_STORAGE: z.enum(["true", "false"]).default("false"),
+  TSUNAGU_ALLOW_LEGACY_PLAINTEXT_READ: z.enum(["true", "false"]).default("false"),
+  TSUNAGU_CONVERSATION_RETENTION_DAYS: optionalRetentionDays,
+  TSUNAGU_DEAD_LETTER_RETENTION_DAYS: optionalRetentionDays,
+  TSUNAGU_RETENTION_SWEEP_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(60_000)
+    .max(86_400_000)
+    .default(21_600_000),
+};
+
+type StorageEnvironment = {
+  NODE_ENV: "development" | "test" | "production";
+  DATA_ENCRYPTION_KEY?: string | undefined;
+  TSUNAGU_ALLOW_PLAINTEXT_STORAGE: "true" | "false";
+  TSUNAGU_ALLOW_LEGACY_PLAINTEXT_READ: "true" | "false";
+  TSUNAGU_CONVERSATION_RETENTION_DAYS?: number | undefined;
+  TSUNAGU_DEAD_LETTER_RETENTION_DAYS?: number | undefined;
+};
+
+function addStorageConfigurationIssues(
+  value: StorageEnvironment,
+  context: z.RefinementCtx,
+) {
+  if (
+    !value.DATA_ENCRYPTION_KEY
+    && (
+      value.NODE_ENV === "production"
+      || value.TSUNAGU_ALLOW_PLAINTEXT_STORAGE !== "true"
+    )
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: [value.NODE_ENV === "production"
+        ? "DATA_ENCRYPTION_KEY"
+        : "TSUNAGU_ALLOW_PLAINTEXT_STORAGE"],
+      message: value.NODE_ENV === "production"
+        ? "production storage requires encryption"
+        : "set true explicitly when plaintext development/test storage is intended",
+    });
+  }
+  if (
+    value.NODE_ENV === "production"
+    && value.TSUNAGU_ALLOW_PLAINTEXT_STORAGE === "true"
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["TSUNAGU_ALLOW_PLAINTEXT_STORAGE"],
+      message: "production plaintext storage is forbidden",
+    });
+  }
+  if (
+    value.NODE_ENV === "production"
+    && value.TSUNAGU_CONVERSATION_RETENTION_DAYS === undefined
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["TSUNAGU_CONVERSATION_RETENTION_DAYS"],
+      message: "production retention must be selected explicitly",
+    });
+  }
+  if (
+    value.NODE_ENV === "production"
+    && value.TSUNAGU_DEAD_LETTER_RETENTION_DAYS === undefined
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["TSUNAGU_DEAD_LETTER_RETENTION_DAYS"],
+      message: "production dead-letter retention must be selected explicitly",
+    });
+  }
+}
+
+const storageEnvironmentSchema = z
+  .object(storageEnvironmentFields)
+  .superRefine(addStorageConfigurationIssues);
+
 const environmentSchema = z.object({
+  ...storageEnvironmentFields,
   HOST: z.string().min(1).default("127.0.0.1"),
   PORT: z.coerce.number().int().min(1).max(65_535).default(5_050),
   PUBLIC_BASE_URL: z
@@ -112,6 +206,7 @@ const environmentSchema = z.object({
     z.string().min(32).optional(),
   ),
 }).superRefine((value, context) => {
+  addStorageConfigurationIssues(value, context);
   const destinationValues = [
     value.TSUNAGU_OBSERVATION_API_URL,
     value.TSUNAGU_OBSERVATION_INGEST_KEY,
@@ -198,6 +293,12 @@ export interface VoiceGatewayConfig {
     apiToken: string;
   };
   databasePath: string;
+  storageSecurity: SensitiveDataCipherConfig;
+  retention: {
+    conversationDays: number;
+    deadLetterDays: number;
+    sweepIntervalMs: number;
+  };
   deliveryOutbox: {
     maxAttempts: number;
     baseDelayMs: number;
@@ -214,6 +315,32 @@ export class ConfigurationError extends Error {
     super(`Invalid configuration: ${variableNames.join(", ")}`);
     this.name = "ConfigurationError";
   }
+}
+
+function storageConfiguration(
+  value: z.infer<typeof storageEnvironmentSchema>,
+): SensitiveDataCipherConfig {
+  return {
+    ...(value.DATA_ENCRYPTION_KEY
+      ? { encryptionKey: value.DATA_ENCRYPTION_KEY }
+      : {}),
+    allowPlaintextStorage:
+      value.TSUNAGU_ALLOW_PLAINTEXT_STORAGE === "true",
+    allowLegacyPlaintextRead:
+      value.TSUNAGU_ALLOW_LEGACY_PLAINTEXT_READ === "true",
+  };
+}
+
+export function loadStorageSecurityConfig(
+  environment: NodeJS.ProcessEnv = process.env,
+): SensitiveDataCipherConfig {
+  const result = storageEnvironmentSchema.safeParse(environment);
+  if (!result.success) {
+    const names = [...new Set(result.error.issues.map((issue) => String(issue.path[0])))]
+      .sort();
+    throw new ConfigurationError(names);
+  }
+  return storageConfiguration(result.data);
 }
 
 export function loadVoiceGatewayConfig(
@@ -313,6 +440,14 @@ export function loadVoiceGatewayConfig(
     postCallAnalysisEnabled:
       result.data.TSUNAGU_POST_CALL_ANALYSIS_ENABLED === "true",
     databasePath: result.data.DATABASE_PATH,
+    storageSecurity: storageConfiguration(result.data),
+    retention: {
+      conversationDays:
+        result.data.TSUNAGU_CONVERSATION_RETENTION_DAYS ?? 30,
+      deadLetterDays:
+        result.data.TSUNAGU_DEAD_LETTER_RETENTION_DAYS ?? 30,
+      sweepIntervalMs: result.data.TSUNAGU_RETENTION_SWEEP_INTERVAL_MS,
+    },
     deliveryOutbox: {
       maxAttempts: result.data.TSUNAGU_DELIVERY_OUTBOX_MAX_ATTEMPTS,
       baseDelayMs: result.data.TSUNAGU_DELIVERY_OUTBOX_BASE_DELAY_MS,

@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AnalysisStore } from "../../apps/voice-gateway/src/analysis/analysis-store.js";
+import { createPlaintextTestCipher } from "../helpers/test-cipher.js";
 import { registerFamilyApi } from "../../apps/voice-gateway/src/family/family-api.js";
 import { createAnalysisFixture } from "../helpers/analysis-fixture.js";
 
@@ -9,7 +10,10 @@ describe("family API identity isolation", () => {
   let app: FastifyInstance;
   let store: AnalysisStore;
   beforeEach(async () => {
-    app = Fastify(); store = new AnalysisStore(":memory:");
+    app = Fastify();
+    store = new AnalysisStore(":memory:", {
+      cipher: createPlaintextTestCipher(),
+    });
     store.registerFamilyMember({ familyId: "family-1", personId: "senior-1", role: "senior" });
     store.registerFamilyMember({ familyId: "family-1", personId: "child-1", role: "child" });
     await registerFamilyApi(app, { store, apiToken: token });

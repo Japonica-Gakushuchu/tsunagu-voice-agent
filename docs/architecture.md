@@ -229,7 +229,9 @@ Safety RuleはLLMから独立したversioned rulesetです。
 
 Consent Snapshotは通話開始時に固定し、通話途中で設定が変わっても、その通話の処理根拠を監査できるようにします。保存、分析、家族共有は別々の許可として扱います。
 
-Retention期間は実装前にプロダクト・法務要件を決め、設定可能にします。未決定の期間をコードへ仮定しません。削除要求では派生Observation、Baselineへの寄与、Outboxの参照まで追跡します。
+SQLiteのRestricted / Sensitive本文はapplication-level AES-256-GCMで暗号化します。暗号文はversion、key識別子、行ごとに異なるnonce、認証tagを持ち、`table.column:row-id`をAADへ含めます。このため、保存値の改ざん、別の列・行への入れ替え、誤ったkeyは復号前に拒否されます。keyは環境Secretからだけ読み、本番では未設定またはplaintext許可時に起動を拒否します。SQLiteファイル・WAL・backup自体のアクセス制御も別途必要です。
+
+会話・解析・Transcript・Daily State・Baseline・Memory・家族通知は`TSUNAGU_CONVERSATION_RETENTION_DAYS`、配信不能Outboxは`TSUNAGU_DEAD_LETTER_RETENTION_DAYS`で保存期間を選びます。UTCの経過時間を基準に、期限を厳密に過ぎた行だけを起動時と定期間隔で削除します。未配信の家族通知を持つ会話と`pending`の配信Outboxは、配信保証を壊さないよう期限を過ぎても保護します。一般ログには削除件数・保護件数だけを記録します。削除要求での即時個別削除とbackup失効は、この期限処理とは別の運用課題です。
 
 ### 4.10 Family App Integration
 
@@ -253,7 +255,7 @@ inbound `From` / outbound `To` をallowlist内の人物マップでopaqueな
 
 イベントは個人情報を最小化し、`subject_id` は共有するopaque ID、本文は家族側が必要な範囲だけ取得できる設計にします。at-least-once deliveryを前提に、Observationは`event_id`、call resultは`conversation_id`を安定した冪等キーとしてconsumer側でも重複排除します。同じ値を`Idempotency-Key` headerにも設定します。
 
-Voice Agentはネットワーク送信の**前**に共有payloadをSQLiteの`delivery_outbox`へcommitします。即時送信に成功した行は削除し、通信失敗、HTTP 408/425/429/5xxは指数backoffとjitterを付けて再送します。再起動時と稼働中の定期workerが期限到来行を拾います。その他の4xxと最大試行回数へ到達した行は自動再送せず`dead_letter`として保持し、原因修正と監査の対象にします。認証keyやresponse本文はDBにも一般ログにも保存しません。
+Voice Agentはネットワーク送信の**前**に共有payloadを暗号化してSQLiteの`delivery_outbox`へcommitします。即時送信に成功した行は削除し、通信失敗、HTTP 408/425/429/5xxは指数backoffとjitterを付けて再送します。再起動時と稼働中の定期workerが期限到来行を拾います。その他の4xxと最大試行回数へ到達した行は自動再送せず`dead_letter`として保持し、設定した保存期限後に削除します。`pending`は期限削除の対象外です。認証keyやresponse本文はDBにも一般ログにも保存しません。
 
 ### 4.11 Runtime and Persistence
 

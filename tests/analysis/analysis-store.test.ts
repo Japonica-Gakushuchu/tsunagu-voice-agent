@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AnalysisStore } from "../../apps/voice-gateway/src/analysis/analysis-store.js";
 import { createAnalysisFixture } from "../helpers/analysis-fixture.js";
+import { createPlaintextTestCipher } from "../helpers/test-cipher.js";
 
 describe("AnalysisStore identity isolation", () => {
   const identity = { familyId: "family-1", subjectId: "senior-1" };
   let store: AnalysisStore;
 
   beforeEach(() => {
-    store = new AnalysisStore(":memory:");
+    store = new AnalysisStore(":memory:", {
+      cipher: createPlaintextTestCipher(),
+    });
     store.registerFamilyMember({ familyId: "family-1", personId: "senior-1", role: "senior" });
     store.registerFamilyMember({ familyId: "family-1", personId: "child-1", role: "child" });
   });

@@ -7,6 +7,7 @@ import { AnalysisStore } from "./analysis/analysis-store.js";
 import { PostCallAnalysisCoordinator } from "./analysis/post-call-analysis-coordinator.js";
 import { TranscriptAnalysisError } from "./analysis/transcript-analyzer.js";
 import { loadVoiceGatewayConfig } from "./config.js";
+import { DataRetentionManager } from "./database/data-retention.js";
 import { ConsoleSafeLogger } from "./observability/safe-logger.js";
 import {
   ObservationHandoff,
@@ -17,20 +18,23 @@ import {
   PersistentDeliveryOutbox,
 } from "./observability/delivery-outbox.js";
 import { buildVoiceGateway } from "./server.js";
+import { SensitiveDataCipher } from "./security/sensitive-data-cipher.js";
 
 async function main(): Promise<void> {
   const config = loadVoiceGatewayConfig();
   const logger = new ConsoleSafeLogger();
   const databasePath = resolve(process.cwd(), config.databasePath);
+  await mkdir(dirname(databasePath), { recursive: true });
+  const sensitiveDataCipher = new SensitiveDataCipher(config.storageSecurity);
   let deliveryOutbox: PersistentDeliveryOutbox | undefined;
   if (config.observationHandoff) {
-    await mkdir(dirname(databasePath), { recursive: true });
     deliveryOutbox = new PersistentDeliveryOutbox({
       databasePath,
       ...config.deliveryOutbox,
     }, {
       transport: new HandoffHttpTransport(config.observationHandoff),
       logger,
+      cipher: sensitiveDataCipher,
     });
   }
   const observationHandoff = config.observationHandoff
@@ -45,8 +49,9 @@ async function main(): Promise<void> {
     && config.observationHandoff
     && observationHandoff
   ) {
-    await mkdir(dirname(databasePath), { recursive: true });
-    analysisStore = new AnalysisStore(databasePath);
+    analysisStore = new AnalysisStore(databasePath, {
+      cipher: sensitiveDataCipher,
+    });
     postCallAnalysis = new PostCallAnalysisCoordinator({
       apiKey: config.openAiApiKey,
       model: config.openAiAnalysisModel,
@@ -137,8 +142,15 @@ async function main(): Promise<void> {
       });
     },
   });
+  const retentionManager = new DataRetentionManager({
+    databasePath,
+    conversationDays: config.retention.conversationDays,
+    deadLetterDays: config.retention.deadLetterDays,
+    sweepIntervalMs: config.retention.sweepIntervalMs,
+  }, { logger });
   await app.listen({ host: config.host, port: config.port });
   deliveryOutbox?.start();
+  retentionManager.start();
   let shutdownStarted = false;
   const shutdown = (): void => {
     if (shutdownStarted) return;
@@ -147,9 +159,14 @@ async function main(): Promise<void> {
       .catch(() => undefined)
       .then(async () => {
         try {
-          await deliveryOutbox?.stop();
+          retentionManager.stop();
         } finally {
-          analysisStore?.close();
+          try {
+            await deliveryOutbox?.stop();
+          } finally {
+            analysisStore?.close();
+            sensitiveDataCipher.destroy();
+          }
         }
       })
       .catch(() => {

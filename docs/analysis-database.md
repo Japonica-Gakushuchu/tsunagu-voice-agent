@@ -53,12 +53,12 @@ TSUNAGU_PARTICIPANT_MAP_JSON={"+815000000001":{"family_id":"<family UUID>","pers
 | `persons` / `family_members` | 高齢者・子供それぞれのopaque IDと役割 | 認可に使用 |
 | `conversation_owners` | 会話と家族・高齢者本人の対応 | 公開しない |
 | `conversations` | 通話ID、対象者のopaque ID、状態、解析日時 | IDのみ通知に含む |
-| `transcripts` | 会話全文 | 公開しない |
-| `conversation_analyses` | スキーマ検証済み解析JSON | 公開しない |
-| `daily_states` | 当日の状態 | 通知候補へ変換した内容のみ |
-| `baselines` | 履歴件数と変化シグナル | 通知候補へ変換した内容のみ |
-| `memories` | 会話メモ、感度、共有範囲、承認要否 | `family_candidate` の候補のみ |
-| `family_notifications` | 家族アプリ連携用Outbox | 公開する |
+| `transcripts` | 暗号化した会話全文 | 公開しない |
+| `conversation_analyses` | 暗号化したスキーマ検証済み解析JSON | 公開しない |
+| `daily_states` | 暗号化した当日の状態 | 通知候補へ変換した内容のみ |
+| `baselines` | 暗号化した履歴件数と変化シグナル | 通知候補へ変換した内容のみ |
+| `memories` | 暗号化した会話メモ・根拠、感度、共有範囲、承認要否 | `family_candidate` の候補のみ |
+| `family_notifications` | payloadを暗号化した家族アプリ連携用Outbox | 公開する |
 
 1回の解析保存はトランザクションで行います。同じ `call_id` の再解析は会話、Transcript、派生データを更新し、未配信Outboxを再生成します。配信済みイベントは監査のため残します。
 
@@ -75,6 +75,7 @@ seedは`family-demo / senior-demo / child-demo`だけを登録し、会話・解
 
 ```env
 DATABASE_PATH=data/tsunagu.db
+DATA_ENCRYPTION_KEY=<canonical base64 32-byte key>
 FAMILY_API_TOKEN=32文字以上のランダムな秘密値
 ```
 
@@ -112,4 +113,4 @@ X-Person-Id: <子供本人のperson_id>
 
 ACKは成功時 `204 No Content` を返します。通知は少なくとも1回配信される前提なので、家族側は `eventId` で重複排除してください。APIは会話全文や `record_only` のMemoryを返しません。
 
-SQLiteファイル、WAL、`.env` はGit管理対象外です。実運用では保存ボリュームの暗号化、APIのネットワーク制限、トークンのSecret Manager管理、バックアップ、Retention削除を追加してください。
+SQLiteの本文・解析・通知payloadはAES-256-GCMでapplication-level暗号化され、改ざん、行の入れ替え、誤ったkeyを読取時に拒否します。暗号化してもopaque IDや時刻などのmetadata、DB/WAL/backupへのアクセス制御は必要です。既存plaintext DBの移行と保存期限運用は[暗号化・保存期限Runbook](data-protection-runbook.md)に従ってください。SQLiteファイル、WAL、`.env` はGit管理対象外です。

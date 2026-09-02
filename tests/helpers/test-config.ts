@@ -24,6 +24,15 @@ export function createTestConfig(): VoiceGatewayConfig {
     maxCallDurationMs: 330_000,
     postCallAnalysisEnabled: false,
     databasePath: "data/test.db",
+    storageSecurity: {
+      allowPlaintextStorage: true,
+      allowLegacyPlaintextRead: false,
+    },
+    retention: {
+      conversationDays: 30,
+      deadLetterDays: 30,
+      sweepIntervalMs: 21_600_000,
+    },
     deliveryOutbox: {
       maxAttempts: 10,
       baseDelayMs: 1_000,

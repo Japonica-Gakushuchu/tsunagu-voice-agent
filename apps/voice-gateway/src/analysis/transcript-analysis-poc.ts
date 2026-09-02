@@ -5,6 +5,8 @@ import { basename, resolve } from "node:path";
 
 import type { TranscriptAnalysis } from "./analysis-schema.js";
 import { AnalysisStore } from "./analysis-store.js";
+import { loadStorageSecurityConfig } from "../config.js";
+import { SensitiveDataCipher } from "../security/sensitive-data-cipher.js";
 import {
   analyzeTranscript,
   TranscriptAnalysisError,
@@ -437,6 +439,7 @@ function parseCliOptions(): CliOptions {
 
 async function main(): Promise<void> {
   let store: AnalysisStore | undefined;
+  let cipher: SensitiveDataCipher | undefined;
   try {
     const cli = parseCliOptions();
     const apiKey = process.env.OPENAI_API_KEY;
@@ -454,7 +457,8 @@ async function main(): Promise<void> {
       : SAMPLE_TRANSCRIPT;
     const resolvedDatabasePath = resolve(process.cwd(), cli.databasePath);
     await mkdir(resolve(resolvedDatabasePath, ".."), { recursive: true });
-    store = new AnalysisStore(resolvedDatabasePath);
+    cipher = new SensitiveDataCipher(loadStorageSecurityConfig());
+    store = new AnalysisStore(resolvedDatabasePath, { cipher });
     store.registerFamilyMember({
       familyId: cli.familyId,
       personId: cli.subjectId,
@@ -517,6 +521,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   } finally {
     store?.close();
+    cipher?.destroy();
   }
 }
 

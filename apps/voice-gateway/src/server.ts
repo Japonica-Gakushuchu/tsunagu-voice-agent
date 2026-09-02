@@ -32,6 +32,7 @@ import type {
   RealtimeProviderFactory,
 } from "./providers/realtime-provider.js";
 import { validateTwilioSignature } from "./security/twilio-signature.js";
+import { SensitiveDataCipher } from "./security/sensitive-data-cipher.js";
 import {
   createTwilioMediaStreamUrl,
   TWILIO_MEDIA_STREAM_PATH,
@@ -96,13 +97,27 @@ export async function buildVoiceGateway(
   await registerTwilioVoiceWebhook(app, { config, sessions });
 
   let ownedStore: AnalysisStore | undefined;
+  let ownedStoreCipher: SensitiveDataCipher | undefined;
   if (config.familyApiToken) {
     const databasePath = resolve(process.cwd(), config.databasePath);
     await mkdir(dirname(databasePath), { recursive: true });
-    const store = options.analysisStore ?? new AnalysisStore(databasePath);
+    let store = options.analysisStore;
+    if (!store) {
+      const cipher = new SensitiveDataCipher(config.storageSecurity);
+      ownedStoreCipher = cipher;
+      try {
+        store = new AnalysisStore(databasePath, { cipher });
+      } catch (error) {
+        cipher.destroy();
+        throw error;
+      }
+    }
     if (!options.analysisStore) ownedStore = store;
     await registerFamilyApi(app, { store, apiToken: config.familyApiToken });
-    app.addHook("onClose", async () => ownedStore?.close());
+    app.addHook("onClose", async () => {
+      ownedStore?.close();
+      ownedStoreCipher?.destroy();
+    });
   }
 
   app.get("/health", async () => ({ status: "ok" }));

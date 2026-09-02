@@ -3,6 +3,8 @@ import Database from "better-sqlite3";
 import type { FamilyNotificationV1 } from "../../../../packages/contracts/src/family-notification-v1.js";
 import type { TranscriptAnalysis } from "./analysis-schema.js";
 import { transcriptAnalysisSchema } from "./analysis-schema.js";
+import { SensitiveDataIntegrityError } from "../security/sensitive-data-cipher.js";
+import type { SensitiveDataCipher } from "../security/sensitive-data-cipher.js";
 
 type AnalysisRow = { call_id: string; transcript: string; analysis_json: string; analyzed_at: string };
 type NotificationRow = { event_id: string; subject_id: string; conversation_id: string; event_type: string; payload_json: string; status: string; created_at: string; delivered_at: string | null };
@@ -10,13 +12,32 @@ export type StoredAnalysis = { callId: string; transcript: string; analysis: Tra
 export type FamilyNotification = FamilyNotificationV1;
 export type FamilyRole = "senior" | "child";
 
+const sensitiveColumns = [
+  { table: "transcripts", key: "conversation_id", columns: ["content"] },
+  { table: "conversation_analyses", key: "call_id", columns: ["transcript", "analysis_json"] },
+  { table: "daily_states", key: "conversation_id", columns: ["state_json"] },
+  { table: "baselines", key: "conversation_id", columns: ["baseline_json"] },
+  { table: "memories", key: "id", columns: ["summary", "evidence_json"] },
+  { table: "family_notifications", key: "event_id", columns: ["payload_json"] },
+] as const;
+
 export class AnalysisStore {
   readonly #database: Database.Database;
-  constructor(path: string) {
+  readonly #cipher: SensitiveDataCipher;
+
+  constructor(path: string, options: { cipher: SensitiveDataCipher }) {
     this.#database = new Database(path);
+    this.#cipher = options.cipher;
     this.#database.pragma("journal_mode = WAL");
     this.#database.pragma("foreign_keys = ON");
+    this.#database.pragma("busy_timeout = 5000");
     this.#migrate();
+    try {
+      this.#assertReadableSensitiveData();
+    } catch (error) {
+      this.#database.close();
+      throw error;
+    }
   }
 
   #migrate(): void {
@@ -42,6 +63,8 @@ export class AnalysisStore {
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
       CREATE INDEX IF NOT EXISTS idx_conversations_subject_time ON conversations(subject_id, analyzed_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_conversations_retention
+        ON conversations(julianday(analyzed_at));
       CREATE TABLE IF NOT EXISTS conversation_owners (
         conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
         family_id TEXT NOT NULL REFERENCES families(id),
@@ -83,9 +106,12 @@ export class AnalysisStore {
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, delivered_at TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_family_notifications_pending ON family_notifications(status, created_at);
+      CREATE INDEX IF NOT EXISTS idx_family_notifications_conversation_status
+        ON family_notifications(conversation_id, status);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, CURRENT_TIMESTAMP);
     `);
   }
 
@@ -107,23 +133,45 @@ export class AnalysisStore {
         ON CONFLICT(id) DO UPDATE SET subject_id=excluded.subject_id,status=excluded.status,analyzed_at=excluded.analyzed_at,updated_at=CURRENT_TIMESTAMP`).run({ id: input.callId, subjectId: input.subjectId, status: analysis.status, analyzedAt: analysis.analysisMetadata.analyzedAt });
       this.#database.prepare(`INSERT INTO conversation_owners(conversation_id,family_id,subject_person_id) VALUES (?,?,?)
         ON CONFLICT(conversation_id) DO UPDATE SET family_id=excluded.family_id,subject_person_id=excluded.subject_person_id`).run(input.callId, input.familyId, input.subjectId);
-      this.#database.prepare(`INSERT INTO transcripts(conversation_id,content) VALUES (?,?) ON CONFLICT(conversation_id) DO UPDATE SET content=excluded.content`).run(input.callId, input.transcript);
+      this.#database.prepare(`INSERT INTO transcripts(conversation_id,content) VALUES (?,?) ON CONFLICT(conversation_id) DO UPDATE SET content=excluded.content`).run(
+        input.callId,
+        this.#protect("transcripts", "content", input.callId, input.transcript),
+      );
       this.#database.prepare(`INSERT INTO conversation_analyses(call_id,transcript,analysis_json,analyzed_at) VALUES (@callId,@transcript,@json,@analyzedAt)
-        ON CONFLICT(call_id) DO UPDATE SET transcript=excluded.transcript,analysis_json=excluded.analysis_json,analyzed_at=excluded.analyzed_at,updated_at=CURRENT_TIMESTAMP`).run({ callId: input.callId, transcript: input.transcript, json: JSON.stringify(analysis), analyzedAt: analysis.analysisMetadata.analyzedAt });
+        ON CONFLICT(call_id) DO UPDATE SET transcript=excluded.transcript,analysis_json=excluded.analysis_json,analyzed_at=excluded.analyzed_at,updated_at=CURRENT_TIMESTAMP`).run({
+        callId: input.callId,
+        transcript: this.#protect("conversation_analyses", "transcript", input.callId, input.transcript),
+        json: this.#protect("conversation_analyses", "analysis_json", input.callId, JSON.stringify(analysis)),
+        analyzedAt: analysis.analysisMetadata.analyzedAt,
+      });
       this.#replaceJson("daily_states", "state_json", input.callId, analysis.dailyState);
       this.#replaceJson("baselines", "baseline_json", input.callId, { info: analysis.baselineInfo, changes: analysis.baselineChanges });
       this.#database.prepare("DELETE FROM memories WHERE conversation_id=?").run(input.callId);
       this.#database.prepare("DELETE FROM family_notifications WHERE conversation_id=? AND status='pending'").run(input.callId);
       for (const note of analysis.conversationNotes) {
+        const memoryId = randomUUID();
         this.#database.prepare(`INSERT INTO memories(id,conversation_id,subject_id,category,summary,sensitivity,sharing_scope,approval_required,evidence_json)
-          VALUES (@id,@conversationId,@subjectId,@category,@summary,@sensitivity,@sharingScope,@approvalRequired,@evidenceJson)`).run({ id: randomUUID(), conversationId: input.callId, subjectId: input.subjectId, category: note.category, summary: note.summary, sensitivity: note.sensitivity, sharingScope: note.sharingScope, approvalRequired: note.approvalRequired ? 1 : 0, evidenceJson: JSON.stringify(note.evidence) });
+          VALUES (@id,@conversationId,@subjectId,@category,@summary,@sensitivity,@sharingScope,@approvalRequired,@evidenceJson)`).run({
+          id: memoryId,
+          conversationId: input.callId,
+          subjectId: input.subjectId,
+          category: note.category,
+          summary: this.#protect("memories", "summary", memoryId, note.summary),
+          sensitivity: note.sensitivity,
+          sharingScope: note.sharingScope,
+          approvalRequired: note.approvalRequired ? 1 : 0,
+          evidenceJson: this.#protect("memories", "evidence_json", memoryId, JSON.stringify(note.evidence)),
+        });
       }
       this.#enqueueNotifications(input.callId, input.subjectId, analysis);
     })();
   }
 
   #replaceJson(table: "daily_states" | "baselines", column: "state_json" | "baseline_json", conversationId: string, value: unknown): void {
-    this.#database.prepare(`INSERT INTO ${table}(conversation_id,${column}) VALUES (?,?) ON CONFLICT(conversation_id) DO UPDATE SET ${column}=excluded.${column}`).run(conversationId, JSON.stringify(value));
+    this.#database.prepare(`INSERT INTO ${table}(conversation_id,${column}) VALUES (?,?) ON CONFLICT(conversation_id) DO UPDATE SET ${column}=excluded.${column}`).run(
+      conversationId,
+      this.#protect(table, column, conversationId, JSON.stringify(value)),
+    );
   }
 
   #enqueueNotifications(conversationId: string, subjectId: string, analysis: TranscriptAnalysis): void {
@@ -132,7 +180,15 @@ export class AnalysisStore {
       ...analysis.conversationNotes.filter((item) => item.sharingScope === "family_candidate").map((item) => ({ kind: "memory_candidate", category: item.category, summary: item.summary, approvalRequired: item.approvalRequired })),
     ];
     for (const candidate of candidates) {
-      this.#database.prepare(`INSERT INTO family_notifications(event_id,subject_id,conversation_id,event_type,payload_json,created_at) VALUES (?, ?, ?, 'family.notification.created.v1', ?, ?)`).run(randomUUID(), subjectId, conversationId, JSON.stringify(candidate), new Date().toISOString());
+      const eventId = randomUUID();
+      this.#database.prepare(`INSERT INTO family_notifications(event_id,subject_id,conversation_id,event_type,payload_json,created_at) VALUES (?, ?, ?, 'family.notification.created.v1', ?, ?)`)
+        .run(
+          eventId,
+          subjectId,
+          conversationId,
+          this.#protect("family_notifications", "payload_json", eventId, JSON.stringify(candidate)),
+          new Date().toISOString(),
+        );
     }
   }
 
@@ -174,7 +230,110 @@ export class AnalysisStore {
     const member = this.#database.prepare("SELECT role FROM family_members WHERE family_id=? AND person_id=?").get(familyId, personId) as { role: string } | undefined;
     if (member?.role !== "child") throw new Error("family access denied");
   }
-  #deserialize(row: AnalysisRow): StoredAnalysis { return { callId: row.call_id, transcript: row.transcript, analysis: transcriptAnalysisSchema.parse(JSON.parse(row.analysis_json)), analyzedAt: row.analyzed_at }; }
-  #notification(row: NotificationRow): FamilyNotification { return { eventId: row.event_id, eventType: "family.notification.created.v1", subjectId: row.subject_id, conversationId: row.conversation_id, payload: JSON.parse(row.payload_json) as Record<string, unknown>, status: row.status as "pending" | "delivered", createdAt: row.created_at, deliveredAt: row.delivered_at }; }
+  countUnprotectedSensitiveValues(): number {
+    let count = 0;
+    this.#forEachSensitiveValue((_table, _column, _id, value) => {
+      if (!this.#cipher.isProtected(value)) count += 1;
+    });
+    return count;
+  }
+
+  reencryptSensitiveData(): number {
+    if (!this.#cipher.encryptionEnabled) {
+      throw new SensitiveDataIntegrityError();
+    }
+    let count = 0;
+    this.#database.transaction(() => {
+      this.#forEachSensitiveValue((table, column, id, value) => {
+        if (this.#cipher.isProtected(value)) return;
+        const protectedValue = this.#protect(
+          table,
+          column,
+          id,
+          this.#cipher.reveal(value, this.#context(table, column, id)),
+        );
+        this.#database.prepare(
+          `UPDATE ${table} SET ${column} = ? WHERE ${this.#keyColumn(table)} = ?`,
+        ).run(protectedValue, id);
+        count += 1;
+      });
+    })();
+    return count;
+  }
+
+  #deserialize(row: AnalysisRow): StoredAnalysis {
+    return {
+      callId: row.call_id,
+      transcript: this.#reveal("conversation_analyses", "transcript", row.call_id, row.transcript),
+      analysis: transcriptAnalysisSchema.parse(JSON.parse(
+        this.#reveal("conversation_analyses", "analysis_json", row.call_id, row.analysis_json),
+      )),
+      analyzedAt: row.analyzed_at,
+    };
+  }
+
+  #notification(row: NotificationRow): FamilyNotification {
+    return {
+      eventId: row.event_id,
+      eventType: "family.notification.created.v1",
+      subjectId: row.subject_id,
+      conversationId: row.conversation_id,
+      payload: JSON.parse(this.#reveal(
+        "family_notifications",
+        "payload_json",
+        row.event_id,
+        row.payload_json,
+      )) as Record<string, unknown>,
+      status: row.status as "pending" | "delivered",
+      createdAt: row.created_at,
+      deliveredAt: row.delivered_at,
+    };
+  }
+
+  #protect(table: string, column: string, id: string, value: string): string {
+    return this.#cipher.protect(value, this.#context(table, column, id));
+  }
+
+  #reveal(table: string, column: string, id: string, value: string): string {
+    return this.#cipher.reveal(value, this.#context(table, column, id));
+  }
+
+  #context(table: string, column: string, id: string): string {
+    return `${table}.${column}:${id}`;
+  }
+
+  #keyColumn(table: string): string {
+    const spec = sensitiveColumns.find((item) => item.table === table);
+    if (!spec) throw new SensitiveDataIntegrityError();
+    return spec.key;
+  }
+
+  #forEachSensitiveValue(
+    visitor: (table: string, column: string, id: string, value: string) => void,
+  ): void {
+    for (const spec of sensitiveColumns) {
+      const rows = this.#database.prepare(
+        `SELECT ${spec.key}, ${spec.columns.join(", ")} FROM ${spec.table}`,
+      ).all() as Array<Record<string, string>>;
+      for (const row of rows) {
+        const id = row[spec.key];
+        if (typeof id !== "string") continue;
+        for (const column of spec.columns) {
+          const value = row[column];
+          if (typeof value === "string") visitor(spec.table, column, id, value);
+        }
+      }
+    }
+  }
+
+  #assertReadableSensitiveData(): void {
+    this.#forEachSensitiveValue((table, column, id, value) => {
+      if (this.#cipher.isProtected(value)) {
+        this.#reveal(table, column, id, value);
+      } else if (!this.#cipher.acceptsLegacyPlaintext) {
+        throw new SensitiveDataIntegrityError();
+      }
+    });
+  }
   close(): void { this.#database.close(); }
 }

@@ -36,6 +36,7 @@ describe("Render deployment", () => {
       "TWILIO_AUTH_TOKEN",
       "TWILIO_ALLOWED_PHONE_NUMBERS",
       "OPENAI_API_KEY",
+      "DATA_ENCRYPTION_KEY",
       "TSUNAGU_OBSERVATION_INGEST_KEY",
       "TSUNAGU_PARTICIPANT_MAP_JSON",
     ];
@@ -45,6 +46,18 @@ describe("Render deployment", () => {
         new RegExp(`- key: ${key}\\n\\s+sync: false`),
       );
     }
+  });
+
+  it("fails closed with encrypted storage and explicit production retention", () => {
+    expect(blueprint).toMatch(/- key: NODE_ENV\n\s+value: production/);
+    expect(blueprint).toMatch(
+      /- key: TSUNAGU_ALLOW_PLAINTEXT_STORAGE\n\s+value: "false"/,
+    );
+    expect(blueprint).toMatch(
+      /- key: TSUNAGU_ALLOW_LEGACY_PLAINTEXT_READ\n\s+value: "false"/,
+    );
+    expect(blueprint).toContain("TSUNAGU_CONVERSATION_RETENTION_DAYS");
+    expect(blueprint).toContain("TSUNAGU_DEAD_LETTER_RETENTION_DAYS");
   });
 
   it("serves the configured liveness endpoint", async () => {

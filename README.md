@@ -16,6 +16,7 @@
 - [ADR-0001: リポジトリ境界とRealtime接続方式](docs/adr/0001-service-boundary-and-realtime-transport.md)
 - [Realtime conversation lifecycle debugging](docs/realtime-lifecycle-debugging.md)
 - [岡野さん側Transcript解析へのhandoff](docs/okano-analysis-handoff.md)
+- [暗号化・保存期限Runbook](docs/data-protection-runbook.md)
 
 Node.js / TypeScriptのVoice Gateway、`call.completed.v1`、通話状態Machine、Twilio署名検証、テスト番号allowlist、双方向Media Stream入口、OpenAI Realtime Provider Adapter、Tsunagu Prompt v1、3つの会話Preset、Restricted Transcript契約を実装しています。自動発信、会話後の医療・Baseline解析、通知はまだ実装していません。外部サービス設定と実通話も未実施です。
 
@@ -47,6 +48,10 @@ cp .env.example .env
 | `OPENAI_API_KEY` | サーバー側だけで使うAPI key |
 | `OPENAI_REALTIME_MODEL` | Realtimeモデル名 |
 | `OPENAI_REALTIME_VOICE` | Realtime音声名 |
+| `DATA_ENCRYPTION_KEY` | SQLite機微データ暗号化用のbase64 32-byte key。Secretとしてのみ設定 |
+| `TSUNAGU_ALLOW_PLAINTEXT_STORAGE` | 鍵なしlocal/testを明示的に許す開発用flag。本番は禁止 |
+| `TSUNAGU_CONVERSATION_RETENTION_DAYS` | 会話と派生データの保存日数。本番は明示必須 |
+| `TSUNAGU_DEAD_LETTER_RETENTION_DAYS` | 配信不能Outboxの保存日数。本番は明示必須 |
 | `TSUNAGU_CONVERSATION_PRESET` | `A_STANDARD` / `DEBUG_A_LOW_EAGERNESS` / `B_SLOW_PATIENT` / `C_EMPATHETIC` |
 | `TSUNAGU_MOCK_MEMORY_JSON` | PoC用Memory JSON。本文ログへは出力しない |
 | `TSUNAGU_WRITE_EVALUATION_ARTIFACTS` | 同意済みPoC通話のRestricted評価artifact保存 |
@@ -120,6 +125,7 @@ Render Dashboardで **New → Blueprint** を選び、このGitHubリポジト�
 | `TWILIO_AUTH_TOKEN` | 必須・Secret | Twilio WebhookとWebSocketの署名検証に使うAuth Token |
 | `TWILIO_ALLOWED_PHONE_NUMBERS` | 必須・機微情報 | 着信を許可するE.164番号。複数はcomma区切り |
 | `OPENAI_API_KEY` | 必須・Secret | Realtime会話と通話後分析に使うサーバー専用key |
+| `DATA_ENCRYPTION_KEY` | 必須・Secret | SQLiteの会話本文・解析内容・配信payloadを暗号化するbase64 32-byte key |
 | `TSUNAGU_OBSERVATION_INGEST_KEY` | 必須・Secret | MIMORIA側に設定した内部API keyと完全に同じ32文字以上の値 |
 | `TSUNAGU_PARTICIPANT_MAP_JSON` | 必須・機微情報 | allowlist内の全電話番号を`family_id`と`person_id`へ対応させるJSON |
 
@@ -135,7 +141,7 @@ Render Dashboardで **New → Blueprint** を選び、このGitHubリポジト�
 
 Observationとcall resultは、外部POSTを始める前に`DATABASE_PATH`と同じSQLiteの`delivery_outbox`へ保存されます。即時送信に成功すれば削除され、通信障害、429、5xxでは再起動時および5秒ごとのworkerが指数backoffとjitter付きで再送します。各POSTには安定した`Idempotency-Key`が付き、受信側の`event_id` / `conversation_id` upsertと合わせて重複反映を防ぎます。
 
-再送回数、初回・最大delay、poll間隔、1回のbatch件数は`TSUNAGU_DELIVERY_OUTBOX_*`で調整できます。既定は最大10回、1秒〜5分のbackoff、5秒poll、25件です。認証失敗など再送不能な4xx、または最大試行へ達した行は`dead_letter`としてSQLiteに残し、自動削除・自動再開しません。payloadには家族共有用の要約が含まれるため、Persistent Diskとbackupのアクセス権・保持期間をRestricted dataとして管理してください。認証key、会話全文、上流response本文はOutboxや一般ログへ保存しません。
+再送回数、初回・最大delay、poll間隔、1回のbatch件数は`TSUNAGU_DELIVERY_OUTBOX_*`で調整できます。既定は最大10回、1秒〜5分のbackoff、5秒poll、25件です。認証失敗など再送不能な4xx、または最大試行へ達した行は`dead_letter`としてSQLiteに残し、自動再送しません。`TSUNAGU_DEAD_LETTER_RETENTION_DAYS`を過ぎると定期削除されますが、`pending`は期限を過ぎても保護します。payloadには家族共有用の要約が含まれるため、Persistent Diskとbackupのアクセス権・保持期間をRestricted dataとして管理してください。認証key、会話全文、上流response本文はOutboxや一般ログへ保存しません。
 
 ### 2. 起動と疎通を確認する
 
@@ -163,6 +169,12 @@ Gatewayが返すTwiMLは、同じoriginの`wss://YOUR_RENDER_HOST/v1/twilio/medi
 > Render Free Web ServiceではPersistent Diskを利用できず、SQLiteを含むローカルファイルは再デプロイ・再起動・spin downのたびに消えます。またidle時に停止するため、着信Webhookの常時受付にも適しません。無料検証用に`plan: free`へ変えて`disk`を外す場合、通話履歴とBaselineは保持されないものとして扱ってください。
 
 Persistent Disk付きサービスは1インスタンスに限定され、デプロイ時に短い停止が発生します。複数インスタンス化や停止なしの本番運用へ進む段階では、SQLiteのデータをSupabase/Postgresなどの管理DBへ移行します。
+
+### 4. SQLiteの暗号化と保存期限
+
+`transcripts`、解析JSON、状態・Baseline・Memory、家族通知、配信Outboxのpayloadは、保存前にAES-256-GCMでapplication-level暗号化します。暗号文にはversionとkey識別子を持たせ、nonceを毎回生成し、保存位置をAADへ結び付けるため、改ざん・別行への入れ替え・誤ったkeyは読取時に拒否されます。鍵は`DATA_ENCRYPTION_KEY`からだけ読み、ログやDBには保存しません。本番では鍵や保存日数がない状態、またはplaintext許可を指定した状態で起動できません。
+
+起動時と設定した間隔ごとに保存期限を確認し、期限を過ぎた会話はTranscriptと全派生データをcascade削除します。未配信の家族通知がある会話と、`pending`の配信Outboxは削除しません。期限を過ぎた`dead_letter`だけを削除し、一般ログへは削除件数と保護件数だけを出します。既存plaintext DBの停止・backup・移行、key生成、障害復旧は[暗号化・保存期限Runbook](docs/data-protection-runbook.md)に従ってください。
 
 ## A/B/C Realtime実電話比較
 

@@ -20,8 +20,20 @@ services:
         value: 0.0.0.0
       - key: NODE_VERSION
         value: 22.22.0
+      - key: NODE_ENV
+        value: production
       - key: DATABASE_PATH
         value: /opt/render/project/src/data/tsunagu.db
+      - key: TSUNAGU_ALLOW_PLAINTEXT_STORAGE
+        value: "false"
+      - key: TSUNAGU_ALLOW_LEGACY_PLAINTEXT_READ
+        value: "false"
+      - key: TSUNAGU_CONVERSATION_RETENTION_DAYS
+        value: "30"
+      - key: TSUNAGU_DEAD_LETTER_RETENTION_DAYS
+        value: "30"
+      - key: TSUNAGU_RETENTION_SWEEP_INTERVAL_MS
+        value: "21600000"
       - key: TSUNAGU_EVALUATION_ARTIFACT_DIR
         value: /opt/render/project/src/data/realtime-evaluations
       - key: TSUNAGU_WRITE_EVALUATION_ARTIFACTS
@@ -50,6 +62,8 @@ services:
       - key: TWILIO_ALLOWED_PHONE_NUMBERS
         sync: false
       - key: OPENAI_API_KEY
+        sync: false
+      - key: DATA_ENCRYPTION_KEY
         sync: false
       - key: TSUNAGU_OBSERVATION_INGEST_KEY
         sync: false
