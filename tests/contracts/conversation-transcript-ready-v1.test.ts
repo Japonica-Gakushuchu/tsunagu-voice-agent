@@ -21,6 +21,21 @@ describe("conversation.transcript.ready.v1", () => {
         id: "00000000-0000-4000-8000-000000000301",
         content: "今週末、孫の水泳大会があります",
       }],
+      familyCareSettingsSnapshot: {
+        ai: {
+          speaking_speed: "slow",
+          personality: "good_listener",
+          voice_gender: "female",
+        },
+        privacy: {
+          general_health: "family_share",
+          daily_life: "ai_only",
+          personal_worries: "confirm_before_share",
+          family_complaints: "ai_only",
+          money: "confirm_before_share",
+          important_safety: "family_share",
+        },
+      },
       transcript: [
         {
           sequence: 1,
@@ -60,6 +75,11 @@ describe("conversation.transcript.ready.v1", () => {
       context_id: "00000000-0000-4000-8000-000000000301",
       content: "今週末、孫の水泳大会があります",
     }]);
+    expect(event.data.family_care_settings_snapshot?.privacy).toMatchObject({
+      general_health: "family_share",
+      daily_life: "ai_only",
+      personal_worries: "confirm_before_share",
+    });
     expect(event.data.senior_engagement).toMatchObject({
       initiated_by: "user",
       call_sequence_number: 3,

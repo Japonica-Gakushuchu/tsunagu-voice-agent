@@ -21,6 +21,12 @@ import {
   type FamilyConversationContext,
   type FamilyConversationContextReader,
 } from "../family/family-conversation-context-client.js";
+import {
+  FamilyCareSettingsFetchError,
+  SAFE_FAMILY_CARE_SETTINGS,
+  type FamilyCareSettings,
+  type FamilyCareSettingsReader,
+} from "../family/family-care-settings-client.js";
 import type { SeniorEngagementCallStarter } from "../engagement/senior-engagement-client.js";
 import type { SafeLogger } from "../observability/safe-logger.js";
 import type {
@@ -46,6 +52,7 @@ export interface TwilioOpenAiBridgeDependencies {
   sessions: CallSessionRegistry;
   providerFactory: RealtimeProviderFactory;
   familyContextClient?: FamilyConversationContextReader;
+  familyCareSettingsClient?: FamilyCareSettingsReader;
   seniorEngagementClient?: SeniorEngagementCallStarter;
   logger: SafeLogger;
   conversationPresetName: ConversationPresetName;
@@ -108,6 +115,7 @@ export class TwilioOpenAiBridge {
   #softClosingResponseTimer: NodeJS.Timeout | undefined;
   #maximumDurationGraceUsed = false;
   #familyContextSnapshot: readonly FamilyConversationContext[] = [];
+  #familyCareSettingsSnapshot: FamilyCareSettings = SAFE_FAMILY_CARE_SETTINGS;
   #callSequenceNumber = 1;
   readonly #transcript: ConversationTranscriptReadyV1["data"]["transcript"] = [];
   readonly #conversationGoals = new ConversationGoalTracker();
@@ -249,8 +257,9 @@ export class TwilioOpenAiBridge {
     session.stateMachine.transition("connect_realtime");
     if (!this.#armMaximumDurationDeadline(session)) return;
 
-    const [familyContext, engagementStart] = await Promise.all([
+    const [familyContext, familyCareSettings, engagementStart] = await Promise.all([
       this.#fetchFamilyContext(session),
+      this.#fetchFamilyCareSettings(session),
       this.#prepareSeniorEngagementCall(session),
     ]);
     if (this.#finished) return;
@@ -260,9 +269,13 @@ export class TwilioOpenAiBridge {
     }
     this.#callSequenceNumber = engagementStart.callSequenceNumber;
     this.#familyContextSnapshot = familyContext;
+    this.#familyCareSettingsSnapshot = familyCareSettings;
     const provider = this.#dependencies.providerFactory({
       familyContext,
       callSequenceNumber: this.#callSequenceNumber,
+      ...(this.#dependencies.familyCareSettingsClient && session.subject
+        ? { careSettings: familyCareSettings }
+        : {}),
     });
     this.#provider = provider;
     this.#unsubscribeProvider = provider.onEvent((event) =>
@@ -380,6 +393,46 @@ export class TwilioOpenAiBridge {
           : {}),
       });
       return [];
+    }
+  }
+
+  async #fetchFamilyCareSettings(
+    session: CallSession,
+  ): Promise<FamilyCareSettings> {
+    const client = this.#dependencies.familyCareSettingsClient;
+    const subject = session.subject;
+    if (client === undefined || subject === undefined) {
+      return SAFE_FAMILY_CARE_SETTINGS;
+    }
+
+    const startedAt = Date.now();
+    this.#dependencies.logger.info("family_care_settings_fetch_attempted", {
+      callSessionId: session.id,
+      familyId: subject.family_id,
+    });
+    try {
+      const settings = await client.fetchForSubject(subject);
+      this.#dependencies.logger.info("family_care_settings_fetch_succeeded", {
+        callSessionId: session.id,
+        familyId: subject.family_id,
+        familyCareSettingsFetchLatencyMs: Date.now() - startedAt,
+      });
+      return settings;
+    } catch (error) {
+      this.#dependencies.logger.error("family_care_settings_fetch_failed", {
+        callSessionId: session.id,
+        familyId: subject.family_id,
+        familyCareSettingsFetchLatencyMs: Date.now() - startedAt,
+        familyCareSettingsFetchFailureReason:
+          error instanceof FamilyCareSettingsFetchError
+            ? error.reason
+            : "network_error",
+        ...(error instanceof FamilyCareSettingsFetchError
+            && error.httpStatus !== undefined
+          ? { familyCareSettingsHttpStatus: error.httpStatus }
+          : {}),
+      });
+      return SAFE_FAMILY_CARE_SETTINGS;
     }
   }
 
@@ -1078,6 +1131,7 @@ export class TwilioOpenAiBridge {
       endedAt,
       completionReason: reason,
       familyContextSnapshot: this.#familyContextSnapshot,
+      familyCareSettingsSnapshot: this.#familyCareSettingsSnapshot,
       transcript: this.#transcript,
       responseStartLatenciesMs: this.#responseStartLatenciesMs,
       interruptions: this.#interruptions,

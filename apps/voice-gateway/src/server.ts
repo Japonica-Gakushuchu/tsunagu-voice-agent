@@ -20,6 +20,13 @@ import {
   type FamilyConversationContextReader,
 } from "./family/family-conversation-context-client.js";
 import {
+  applyCareSettingsToPreset,
+  FamilyCareSettingsClient,
+  SAFE_FAMILY_CARE_SETTINGS,
+  selectRealtimeVoice,
+  type FamilyCareSettingsReader,
+} from "./family/family-care-settings-client.js";
+import {
   SeniorEngagementClient,
   type SeniorEngagementCallStarter,
 } from "./engagement/senior-engagement-client.js";
@@ -50,6 +57,7 @@ export interface VoiceGatewayOptions {
   onConversationUxMetrics?(event: ConversationUxMetricsV1): void;
   analysisStore?: AnalysisStore;
   familyContextClient?: FamilyConversationContextReader;
+  familyCareSettingsClient?: FamilyCareSettingsReader;
   seniorEngagementClient?: SeniorEngagementCallStarter;
 }
 
@@ -69,22 +77,33 @@ export async function buildVoiceGateway(
     : undefined;
   const providerFactory =
     options.providerFactory ??
-    ((initialization) =>
-      new OpenAiRealtimeProvider({
+    ((initialization) => {
+      const careSettings = initialization?.careSettings
+        ?? SAFE_FAMILY_CARE_SETTINGS;
+      return new OpenAiRealtimeProvider({
         apiKey: config.openAiApiKey,
         model: config.openAiRealtimeModel,
-        voice: config.openAiRealtimeVoice,
-        preset: conversationPreset,
+        voice: initialization?.careSettings
+          ? selectRealtimeVoice(careSettings)
+          : config.openAiRealtimeVoice,
+        preset: initialization?.careSettings
+          ? applyCareSettingsToPreset(conversationPreset, careSettings)
+          : conversationPreset,
         memory: config.mockMemory,
         familyContext: initialization?.familyContext ?? [],
         callSequenceNumber: initialization?.callSequenceNumber ?? 1,
         debugRealtimeEventLogs: config.debugRealtimeEventLogs,
         debugServerVad: config.debugServerVad,
         debugSimplePrompt: config.debugSimplePrompt,
-      }));
+      });
+    });
   const familyContextClient = options.familyContextClient
     ?? (config.familyContextApi
       ? new FamilyConversationContextClient(config.familyContextApi)
+      : undefined);
+  const familyCareSettingsClient = options.familyCareSettingsClient
+    ?? (config.familyCareSettingsApi
+      ? new FamilyCareSettingsClient(config.familyCareSettingsApi)
       : undefined);
   const seniorEngagementClient = options.seniorEngagementClient
     ?? (config.observationHandoff
@@ -190,6 +209,7 @@ export async function buildVoiceGateway(
         sessions,
         providerFactory,
         ...(familyContextClient ? { familyContextClient } : {}),
+        ...(familyCareSettingsClient ? { familyCareSettingsClient } : {}),
         ...(seniorEngagementClient ? { seniorEngagementClient } : {}),
         logger,
         conversationPresetName: conversationPreset.name,

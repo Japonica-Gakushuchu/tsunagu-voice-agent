@@ -13,6 +13,7 @@ import type { TranscriptAnalysisErrorCode } from "../analysis/transcript-analyze
 import type { ObservationHandoffErrorCode } from "./observation-handoff.js";
 import type { FamilyContextFetchFailureReason } from "../family/family-conversation-context-client.js";
 import type { DeliveryErrorCode, DeliveryKind } from "./delivery-outbox.js";
+import type { FamilyCareSettingsFetchFailureReason } from "../family/family-care-settings-client.js";
 
 export type SafeLogEvent =
   | "call_state_changed"
@@ -33,6 +34,9 @@ export type SafeLogEvent =
   | "family_context_fetch_attempted"
   | "family_context_fetch_succeeded"
   | "family_context_fetch_failed"
+  | "family_care_settings_fetch_attempted"
+  | "family_care_settings_fetch_succeeded"
+  | "family_care_settings_fetch_failed"
   | "family_context_interaction_detected"
   | "family_context_interaction_saved"
   | "family_context_analysis_failed"
@@ -108,6 +112,9 @@ export interface SafeLogFields {
   familyContextFetchLatencyMs?: number;
   familyContextFetchFailureReason?: FamilyContextFetchFailureReason;
   familyContextHttpStatus?: number;
+  familyCareSettingsFetchLatencyMs?: number;
+  familyCareSettingsFetchFailureReason?: FamilyCareSettingsFetchFailureReason;
+  familyCareSettingsHttpStatus?: number;
   familyContextInteractionCount?: number;
   familyContextAnalysisFailureStage?: "analysis" | "handoff";
   analysisStatus?: "normal" | "attention" | "review_required" | "skipped";

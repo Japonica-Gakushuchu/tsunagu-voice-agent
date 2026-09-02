@@ -14,16 +14,19 @@ import {
   type OutboundDelivery,
   type ReliableDeliveryPort,
 } from "./delivery-outbox.js";
+import type {
+  ExplicitFamilyShareConsent,
+  ObservationCategory,
+} from "../family/family-sharing-policy.js";
+import {
+  filterGoalCoverageForFamily,
+  mayShareObservation,
+  mayShareWithFamily,
+  resolvePrivacySettings,
+} from "../family/family-sharing-policy.js";
+import type { FamilyPrivacySettings } from "../family/family-care-settings-client.js";
 
 const REQUEST_TIMEOUT_MS = 5_000;
-
-type ObservationCategory =
-  | "meal"
-  | "sleep"
-  | "activity"
-  | "outing"
-  | "mood"
-  | "physical_condition";
 
 const OBSERVATION_MAPPINGS: readonly {
   goal: keyof ConversationGoalCoverage;
@@ -113,8 +116,15 @@ export class ObservationHandoff {
 
   async send(event: ConversationUxMetricsV1): Promise<number> {
     const subject = this.#subject(event.data.subject);
+    const privacy = resolvePrivacySettings(
+      event.data.family_care_settings_snapshot?.privacy,
+    );
+    const familyCoverage = filterGoalCoverageForFamily(
+      event.data.goal_coverage,
+      privacy,
+    );
     const observations = OBSERVATION_MAPPINGS.filter(
-      (mapping) => event.data.goal_coverage[mapping.goal],
+      (mapping) => familyCoverage[mapping.goal],
     ).map((mapping) => ({
       eventId: `${event.data.call_session_id}:${mapping.category}`,
       category: mapping.category,
@@ -131,11 +141,22 @@ export class ObservationHandoff {
     occurredAt: string;
     analysis: TranscriptAnalysis;
     subject?: SubjectIdentityV1;
+    privacy?: FamilyPrivacySettings;
+    explicitlyConfirmed?: ExplicitFamilyShareConsent;
   }): Promise<number> {
     const subject = this.#subject(input.subject);
+    const privacy = resolvePrivacySettings(input.privacy);
     const observations = ANALYSIS_MAPPINGS.flatMap((mapping) => {
       const item = input.analysis.dailyState[mapping.key];
-      if (item.status === "unknown" || item.summary === null) return [];
+      if (
+        item.status === "unknown"
+        || item.summary === null
+        || !mayShareObservation(
+          privacy,
+          mapping.category,
+          input.explicitlyConfirmed,
+        )
+      ) return [];
       return [{
         eventId: `${input.callSessionId}:analysis:${mapping.category}`,
         category: mapping.category,
@@ -154,15 +175,23 @@ export class ObservationHandoff {
     endedAt: string;
     analysis: TranscriptAnalysis;
     subject?: SubjectIdentityV1;
+    privacy?: FamilyPrivacySettings;
+    explicitlyConfirmed?: ExplicitFamilyShareConsent;
   }): Promise<void> {
     const subject = this.#subject(input.subject);
+    const privacy = resolvePrivacySettings(input.privacy);
     const dailyState = {
-      meal: this.#summary(input.analysis, "meal"),
-      sleep: this.#summary(input.analysis, "sleep"),
-      outing: this.#summary(input.analysis, "outing"),
-      mood: this.#summary(input.analysis, "mood"),
-      activity: this.#summary(input.analysis, "activity"),
-      physical_condition: this.#summary(input.analysis, "physicalCondition"),
+      meal: this.#shareableSummary(input, privacy, "meal", "meal"),
+      sleep: this.#shareableSummary(input, privacy, "sleep", "sleep"),
+      outing: this.#shareableSummary(input, privacy, "outing", "outing"),
+      mood: this.#shareableSummary(input, privacy, "mood", "mood"),
+      activity: this.#shareableSummary(input, privacy, "activity", "activity"),
+      physical_condition: this.#shareableSummary(
+        input,
+        privacy,
+        "physical_condition",
+        "physicalCondition",
+      ),
     };
     const summaries = Object.values(dailyState).filter(
       (summary): summary is string => summary !== null,
@@ -170,12 +199,30 @@ export class ObservationHandoff {
     const familySummary = this.#truncate(
       summaries.length > 0
         ? summaries.join("。")
-        : "会話から共有可能な近況は確認できませんでした。",
+        : "この通話で家族へ共有する近況はありません。",
       2_000,
     );
-    const aiInsight = input.analysis.status === "review_required"
+    const safetyMayBeShared = mayShareWithFamily(
+      privacy,
+      "important_safety",
+      input.explicitlyConfirmed,
+    );
+    const hasShareableChange = Object.entries(dailyState).some(([key, summary]) => {
+      if (summary === null) return false;
+      const analysisKey = key === "physical_condition" ? "physicalCondition" : key;
+      const item = input.analysis.dailyState[
+        analysisKey as keyof TranscriptAnalysis["dailyState"]
+      ];
+      return item.status === "reported_change";
+    });
+    const overallStatus = safetyMayBeShared && input.analysis.safetyFlags.length > 0
+      ? "review"
+      : hasShareableChange
+        ? "attention"
+        : "normal";
+    const aiInsight = overallStatus === "review"
       ? "家族による確認をおすすめする内容があります。"
-      : input.analysis.status === "attention"
+      : overallStatus === "attention"
         ? `少し気になる内容があります。${familySummary}`
         : `確認できた範囲では普段通りの様子です。${familySummary}`;
     await this.#deliver({
@@ -189,9 +236,7 @@ export class ObservationHandoff {
         started_at: input.startedAt,
         ended_at: input.endedAt,
         summary: familySummary,
-        overall_status: input.analysis.status === "review_required"
-          ? "review"
-          : input.analysis.status,
+        overall_status: overallStatus,
         daily_state: dailyState,
         ai_insight: this.#truncate(aiInsight, 2_000),
         family_summary: familySummary,
@@ -364,6 +409,21 @@ export class ObservationHandoff {
     return item.status === "unknown" || item.summary === null
       ? null
       : this.#truncate(item.summary, 500);
+  }
+
+  #shareableSummary(
+    input: {
+      analysis: TranscriptAnalysis;
+      explicitlyConfirmed?: ExplicitFamilyShareConsent;
+    },
+    privacy: FamilyPrivacySettings,
+    category: ObservationCategory,
+    key: "meal" | "sleep" | "outing" | "mood" | "activity" | "physicalCondition",
+  ): string | null {
+    if (!mayShareObservation(privacy, category, input.explicitlyConfirmed)) {
+      return null;
+    }
+    return this.#summary(input.analysis, key);
   }
 
   #truncate(value: string, maximumCharacters: number): string {

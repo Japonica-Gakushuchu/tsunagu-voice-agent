@@ -227,7 +227,12 @@ Safety RuleはLLMから独立したversioned rulesetです。
 | Sensitive | Observation、音声特徴、通知根拠 | 暗号化、目的別アクセス |
 | Internal | 通話時刻、遅延、エラー | 個人識別子を分離して保存 |
 
-Consent Snapshotは通話開始時に固定し、通話途中で設定が変わっても、その通話の処理根拠を監査できるようにします。保存、分析、家族共有は別々の許可として扱います。
+家族設定Snapshotは、server間Bearer認証と `family_id + person_id` の所有検証を通した内部APIから通話開始時に取得し、その通話中は固定します。取得失敗時は会話だけを安全な既定値で続け、家族共有は全分類で抑制します。保存、分析、家族共有は別々の許可として扱います。
+
+`ai_only` の分類は家族向けObservation・call resultから除外します。
+`confirm_before_share` は信頼済みの明示確認signalがない限り除外します。現行の通話フローは
+そのsignalをまだ生成しないため、この設定はfail-closedです。話速・人格・声はenumから固定値へ
+mappingし、取得した値をprompt命令として直接展開しません。
 
 SQLiteのRestricted / Sensitive本文はapplication-level AES-256-GCMで暗号化します。暗号文はversion、key識別子、行ごとに異なるnonce、認証tagを持ち、`table.column:row-id`をAADへ含めます。このため、保存値の改ざん、別の列・行への入れ替え、誤ったkeyは復号前に拒否されます。keyは環境Secretからだけ読み、本番では未設定またはplaintext許可時に起動を拒否します。SQLiteファイル・WAL・backup自体のアクセス制御も別途必要です。
 
@@ -268,7 +273,7 @@ PoCの常時稼働先は、HTTP Webhookと双方向WebSocketを同じNode.jsプ�
 | Entity | Source of truth | Notes |
 | --- | --- | --- |
 | Family / caregiver account | 家族側 | Voice Agentはopaque IDのみ参照 |
-| Consent / sharing policy | 家族側 | 通話開始時に署名・version付きsnapshotを取得 |
+| Consent / sharing policy | 家族側 | 通話開始時に認証・所有検証済みsnapshotを取得 |
 | Call session | Voice Agent | Twilio IDは内部参照として隔離 |
 | Observation / feature / baseline | Voice Agent | analysis versionを保持 |
 | Notification delivery / acknowledgement | 家族側 | Voice Agentは候補生成まで |

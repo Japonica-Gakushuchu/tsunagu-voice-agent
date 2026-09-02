@@ -58,8 +58,8 @@ cp .env.example .env
 | `TSUNAGU_EVALUATION_ARTIFACT_DIR` | 評価artifact保存先。既定はgit対象外 |
 | `MAX_CALL_DURATION_SECONDS` | 最大通話時間。30〜600秒 |
 | `TSUNAGU_OBSERVATION_API_URL` | Family Appのinternal Observation URL。Family Context取得・本人反応の保存も同じoriginの内部APIを利用 |
-| `TSUNAGU_OBSERVATION_INGEST_KEY` | Observation・call result・Family Context取得/反応で共有するサーバー間Bearer credential |
-| `TSUNAGU_PARTICIPANT_MAP_JSON` | allowlist電話番号から `family_id + person_id` への対応。Family Context取得にも使用 |
+| `TSUNAGU_OBSERVATION_INGEST_KEY` | Observation・call result・Family Context・家族設定で共有するサーバー間Bearer credential |
+| `TSUNAGU_PARTICIPANT_MAP_JSON` | allowlist電話番号から `family_id + person_id` への対応。Context・設定取得にも使用 |
 
 日本の電話番号は、国内番号先頭の`0`を外し、`+81`を付けます。例の実番号はリポジトリへ追加しないでください。
 
@@ -98,6 +98,22 @@ Contextなしで通話を継続します。本文は通常ログへ出力しま�
 Supabase RPC transactionで `last_discussed_at` を更新し、DB上の `usage_mode` が `one_time`、
 かつ本人の反応または明示的な話題拒否が確認できた場合だけsoft archiveします。`ongoing` は
 一度使ってもactiveのままです。
+
+同じ通話開始処理で `POST /api/internal/family-care-settings` も並列取得します。応答は
+strict schemaで検証し、`speaking_speed` は `0.9 / 1.0 / 1.1`、`voice_gender` は
+`marin / cedar`、`personality` は固定の会話規則へallowlist mappingしてRealtimeへ渡します。
+設定値をそのままsystem instructionへ連結しないため、設定欄を使ったprompt injectionは
+受け付けません。設定の値や本文は一般ログへ出さず、成功・失敗理由と所要時間だけを記録します。
+
+共有設定は通話開始時のsnapshotを通話後処理まで保持します。`ai_only` は対応するObservationと
+call result本文へ含めず、`confirm_before_share` はその分類について本人の明示確認を示す信頼済み
+signalがある場合だけ共有できます。現在はその明示確認signalを生成する通話フローがないため、
+`confirm_before_share` は常に共有抑制になります。設定取得timeout・HTTP error・不正response時も
+通話自体は既定の聞き手設定で継続しますが、6分類の共有はすべて抑制します。
+
+発信頻度、時間帯、不応答時の設定も取得契約には含まれます。ただし、このrepositoryには
+schedulerや自動再発信workerがないため、保存値を使って自動発信・再発信する機能はまだありません。
+既存のallowlist限定・明示確認付き手動発信helperの境界は変更しません。
 
 このPhaseではアウトバウンド発信を実装していません。Realtime会話UXの確認後、次Phaseで **Tsunagu → 高齢者へのOutbound Call** を実装予定です。実通話は費用・同意・Twilio/OpenAI設定を確認し、明示的な許可を得てから手動で行います。
 

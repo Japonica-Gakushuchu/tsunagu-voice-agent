@@ -198,6 +198,9 @@ export class PostCallAnalysisCoordinator {
           occurredAt: event.occurred_at,
           analysis,
           subject,
+          ...(event.data.family_care_settings_snapshot
+            ? { privacy: event.data.family_care_settings_snapshot.privacy }
+            : {}),
         }),
         this.#publisher.sendCallResult({
           callSessionId: event.data.call_session_id,
@@ -205,6 +208,9 @@ export class PostCallAnalysisCoordinator {
           endedAt: event.data.ended_at,
           analysis,
           subject,
+          ...(event.data.family_care_settings_snapshot
+            ? { privacy: event.data.family_care_settings_snapshot.privacy }
+            : {}),
         }),
       ]);
       seniorEngagementMetricsStatus = await this.#sendSeniorEngagement({

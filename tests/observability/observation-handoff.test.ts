@@ -8,6 +8,15 @@ import {
 import type { OutboundDelivery } from "../../apps/voice-gateway/src/observability/delivery-outbox.js";
 import { createAnalysisFixture } from "../helpers/analysis-fixture.js";
 
+const familyShareAll = {
+  general_health: "family_share",
+  daily_life: "family_share",
+  personal_worries: "family_share",
+  family_complaints: "family_share",
+  money: "family_share",
+  important_safety: "family_share",
+} as const;
+
 const event: ConversationUxMetricsV1 = {
   event_id: "00000000-0000-4000-8000-000000000101",
   event_type: "conversation.ux.metrics.v1",
@@ -37,6 +46,14 @@ const event: ConversationUxMetricsV1 = {
       activity: false,
       health_self_report: false,
       recent_events: true,
+    },
+    family_care_settings_snapshot: {
+      ai: {
+        speaking_speed: "normal",
+        personality: "good_listener",
+        voice_gender: "female",
+      },
+      privacy: familyShareAll,
     },
   },
 };
@@ -178,6 +195,7 @@ describe("ObservationHandoff", () => {
       callSessionId: event.data.call_session_id,
       occurredAt: event.occurred_at,
       analysis,
+      privacy: familyShareAll,
     })).resolves.toBe(1);
 
     const body = JSON.parse(String(requests[0]?.init?.body));
@@ -190,6 +208,76 @@ describe("ObservationHandoff", () => {
     expect(JSON.stringify(body)).not.toContain("秘密を含む元発話");
     expect(body).not.toHaveProperty("evidence");
     expect(body).not.toHaveProperty("transcript");
+  });
+
+  it("keeps ai_only and unconfirmed categories out of observations and call results", async () => {
+    const deliveries: OutboundDelivery[] = [];
+    const handoff = new ObservationHandoff(config, {
+      delivery: {
+        async deliver(outbound) {
+          deliveries.push(outbound);
+          return "queued";
+        },
+      },
+    });
+    const analysis = createAnalysisFixture();
+    analysis.dailyState.meal = {
+      status: "reported_state",
+      summary: "共有してよい食事",
+      evidence: [],
+      conflictingEvidence: false,
+    };
+    analysis.dailyState.activity = {
+      status: "reported_change",
+      summary: "AIだけの活動",
+      evidence: [],
+      conflictingEvidence: false,
+    };
+    analysis.dailyState.mood = {
+      status: "reported_change",
+      summary: "確認前の気分",
+      evidence: [],
+      conflictingEvidence: false,
+    };
+    const privacy = {
+      ...familyShareAll,
+      daily_life: "ai_only" as const,
+      personal_worries: "confirm_before_share" as const,
+      important_safety: "confirm_before_share" as const,
+    };
+
+    await expect(handoff.sendAnalysis({
+      callSessionId: event.data.call_session_id,
+      occurredAt: event.occurred_at,
+      analysis,
+      privacy,
+    })).resolves.toBe(1);
+    await handoff.sendCallResult({
+      callSessionId: event.data.call_session_id,
+      startedAt: "2026-09-01T02:55:00.000Z",
+      endedAt: event.occurred_at,
+      analysis,
+      privacy,
+    });
+
+    const serialized = JSON.stringify(deliveries);
+    expect(serialized).toContain("共有してよい食事");
+    expect(serialized).not.toContain("AIだけの活動");
+    expect(serialized).not.toContain("確認前の気分");
+    const callResult = deliveries.find((item) => item.kind === "call_result");
+    expect(callResult?.payload).toMatchObject({
+      overall_status: "normal",
+      daily_state: { meal: "共有してよい食事", activity: null, mood: null },
+    });
+
+    await expect(handoff.sendAnalysis({
+      callSessionId: "00000000-0000-4000-8000-000000000199",
+      occurredAt: event.occurred_at,
+      analysis,
+      privacy,
+      explicitlyConfirmed: new Set(["personal_worries"]),
+    })).resolves.toBe(2);
+    expect(JSON.stringify(deliveries)).toContain("確認前の気分");
   });
 
   it("fails without exposing response content", async () => {
@@ -216,6 +304,7 @@ describe("ObservationHandoff", () => {
       startedAt: "2026-09-01T02:55:00.000Z",
       endedAt: event.occurred_at,
       analysis: createAnalysisFixture(),
+      privacy: familyShareAll,
     }).catch((value: unknown) => value);
 
     expect(error).toMatchObject({
@@ -258,6 +347,7 @@ describe("ObservationHandoff", () => {
       endedAt: event.occurred_at,
       analysis,
       subject,
+      privacy: familyShareAll,
     })).resolves.toBeUndefined();
 
     expect(new URL(requests[0]?.url ?? "").pathname).toBe(
@@ -338,12 +428,14 @@ describe("ObservationHandoff", () => {
       callSessionId: event.data.call_session_id,
       occurredAt: event.occurred_at,
       analysis,
+      privacy: familyShareAll,
     })).resolves.toBe(1);
     await expect(handoff.sendCallResult({
       callSessionId: event.data.call_session_id,
       startedAt: "2026-09-01T02:55:00.000Z",
       endedAt: event.occurred_at,
       analysis,
+      privacy: familyShareAll,
     })).resolves.toBeUndefined();
 
     expect(deliveries.map(({ kind, idempotencyKey }) => ({

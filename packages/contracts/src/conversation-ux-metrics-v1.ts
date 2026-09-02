@@ -7,7 +7,10 @@ import {
   type ConversationGoalCoverage,
 } from "../../conversation/src/conversation-goals.js";
 import { conversationPresetNameSchema } from "../../conversation/src/tsunagu-conversation.js";
-import type { ConversationTranscriptReadyV1 } from "./conversation-transcript-ready-v1.js";
+import {
+  conversationTranscriptReadyV1Schema,
+  type ConversationTranscriptReadyV1,
+} from "./conversation-transcript-ready-v1.js";
 import { subjectIdentityV1Schema } from "./subject-identity-v1.js";
 
 const responseLengthMetricsSchema = z
@@ -57,6 +60,8 @@ export const conversationUxMetricsV1Schema = z
         questions: questionMetricsSchema,
         goal_coverage: conversationGoalCoverageSchema,
         conversation_end: conversationEndMetricsSchema.optional(),
+        family_care_settings_snapshot:
+          conversationTranscriptReadyV1Schema.shape.data.shape.family_care_settings_snapshot,
       })
       .strict(),
   })
@@ -148,6 +153,12 @@ export function createConversationUxMetricsV1(
         closing_retry_count: 0,
         closing_response_length_chars: null,
       },
+      ...(transcriptEvent.data.family_care_settings_snapshot
+        ? {
+            family_care_settings_snapshot:
+              transcriptEvent.data.family_care_settings_snapshot,
+          }
+        : {}),
     },
   });
 }

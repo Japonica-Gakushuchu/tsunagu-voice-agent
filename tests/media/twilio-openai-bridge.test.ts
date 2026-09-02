@@ -10,6 +10,12 @@ import {
   type FamilyConversationContextReader,
 } from "../../apps/voice-gateway/src/family/family-conversation-context-client.js";
 import type { SeniorEngagementCallStarter } from "../../apps/voice-gateway/src/engagement/senior-engagement-client.js";
+import {
+  FamilyCareSettingsFetchError,
+  SAFE_FAMILY_CARE_SETTINGS,
+  type FamilyCareSettings,
+  type FamilyCareSettingsReader,
+} from "../../apps/voice-gateway/src/family/family-care-settings-client.js";
 import { TwilioOpenAiBridge, type MediaSocket } from "../../apps/voice-gateway/src/media/twilio-openai-bridge.js";
 import type { SafeLogger } from "../../apps/voice-gateway/src/observability/safe-logger.js";
 import type {
@@ -297,6 +303,119 @@ describe("TwilioOpenAiBridge", () => {
       context_id: contexts[0]?.id,
       content: contexts[0]?.content,
     }]);
+  });
+
+  it("applies subject-scoped care settings and snapshots privacy for post-call sharing", async () => {
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    const settings: FamilyCareSettings = {
+      ...SAFE_FAMILY_CARE_SETTINGS,
+      ai: {
+        speaking_speed: "fast",
+        personality: "friendly_female",
+        voice_gender: "male",
+      },
+      privacy: {
+        ...SAFE_FAMILY_CARE_SETTINGS.privacy,
+        general_health: "family_share",
+        daily_life: "ai_only",
+      },
+    };
+    const reader: FamilyCareSettingsReader = {
+      fetchForSubject: vi.fn(async () => settings),
+    };
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions, subject);
+    const provider = new FakeProvider();
+    const providerFactory = vi.fn(() => provider);
+    const transcriptEvents: ConversationTranscriptReadyV1[] = [];
+    const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket: new FakeSocket(),
+      sessions,
+      providerFactory,
+      familyCareSettingsClient: reader,
+      logger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 180_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: (event) => transcriptEvents.push(event),
+    });
+
+    await bridge.handleMessage(JSON.stringify({
+      event: "start",
+      streamSid: "MZ-settings",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+
+    expect(reader.fetchForSubject).toHaveBeenCalledWith(subject);
+    expect(providerFactory).toHaveBeenCalledWith({
+      familyContext: [],
+      callSequenceNumber: 1,
+      careSettings: settings,
+    });
+    expect(logger.info).toHaveBeenCalledWith(
+      "family_care_settings_fetch_succeeded",
+      expect.objectContaining({ familyId: subject.family_id }),
+    );
+    bridge.handleSocketClosed();
+    expect(transcriptEvents[0]?.data.family_care_settings_snapshot).toEqual({
+      ai: settings.ai,
+      privacy: settings.privacy,
+    });
+  });
+
+  it("continues the call with sharing suppressed when care settings fail", async () => {
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions, subject);
+    const provider = new FakeProvider();
+    const providerFactory = vi.fn(() => provider);
+    const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
+    const failure = new FamilyCareSettingsFetchError("timeout");
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket: new FakeSocket(),
+      sessions,
+      providerFactory,
+      familyCareSettingsClient: {
+        fetchForSubject: vi.fn(async () => Promise.reject(failure)),
+      },
+      logger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 180_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+
+    await bridge.handleMessage(JSON.stringify({
+      event: "start",
+      streamSid: "MZ-settings-failure",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+
+    expect(providerFactory).toHaveBeenCalledWith({
+      familyContext: [],
+      callSequenceNumber: 1,
+      careSettings: SAFE_FAMILY_CARE_SETTINGS,
+    });
+    expect(provider.startConversation).toHaveBeenCalledOnce();
+    expect(logger.error).toHaveBeenCalledWith(
+      "family_care_settings_fetch_failed",
+      expect.objectContaining({
+        familyId: subject.family_id,
+        familyCareSettingsFetchFailureReason: "timeout",
+      }),
+    );
+    bridge.handleSocketClosed();
   });
 
   it("starts Realtime normally when Family API returns no active context", async () => {

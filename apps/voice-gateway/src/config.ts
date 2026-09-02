@@ -292,6 +292,10 @@ export interface VoiceGatewayConfig {
     apiUrl: string;
     apiToken: string;
   };
+  familyCareSettingsApi?: {
+    apiUrl: string;
+    apiToken: string;
+  };
   databasePath: string;
   storageSecurity: SensitiveDataCipherConfig;
   retention: {
@@ -472,6 +476,13 @@ export function loadVoiceGatewayConfig(
           familyContextApi: {
             apiUrl: new URL(
               "/api/internal/family-conversation-context",
+              result.data.TSUNAGU_OBSERVATION_API_URL,
+            ).toString(),
+            apiToken: result.data.TSUNAGU_OBSERVATION_INGEST_KEY,
+          },
+          familyCareSettingsApi: {
+            apiUrl: new URL(
+              "/api/internal/family-care-settings",
               result.data.TSUNAGU_OBSERVATION_API_URL,
             ).toString(),
             apiToken: result.data.TSUNAGU_OBSERVATION_INGEST_KEY,

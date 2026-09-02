@@ -36,6 +36,27 @@ const familyContextSnapshotItemSchema = z
   })
   .strict();
 
+const familyCareSettingsSnapshotSchema = z.object({
+  ai: z.object({
+    speaking_speed: z.enum(["slow", "normal", "fast"]),
+    personality: z.enum([
+      "family_supporter",
+      "good_listener",
+      "calm_male",
+      "friendly_female",
+    ]),
+    voice_gender: z.enum(["female", "male"]),
+  }).strict(),
+  privacy: z.object({
+    general_health: z.enum(["family_share", "ai_only", "confirm_before_share"]),
+    daily_life: z.enum(["family_share", "ai_only", "confirm_before_share"]),
+    personal_worries: z.enum(["family_share", "ai_only", "confirm_before_share"]),
+    family_complaints: z.enum(["family_share", "ai_only", "confirm_before_share"]),
+    money: z.enum(["family_share", "ai_only", "confirm_before_share"]),
+    important_safety: z.enum(["family_share", "ai_only", "confirm_before_share"]),
+  }).strict(),
+}).strict();
+
 const seniorEngagementCallMetadataSchema = z.object({
   initiated_by: z.enum(["mimoria", "user"]),
   call_sequence_number: z.number().int().positive(),
@@ -67,6 +88,7 @@ export const conversationTranscriptReadyV1Schema = z
           .array(familyContextSnapshotItemSchema)
           .max(5)
           .optional(),
+        family_care_settings_snapshot: familyCareSettingsSnapshotSchema.optional(),
         senior_engagement: seniorEngagementCallMetadataSchema,
         transcript: z.array(transcriptSegmentSchema).max(1_000),
         metrics: z
@@ -104,6 +126,7 @@ export interface CreateConversationTranscriptReadyV1Input {
     id: string;
     content: string;
   }>;
+  familyCareSettingsSnapshot?: z.input<typeof familyCareSettingsSnapshotSchema>;
   initiatedBy?: "mimoria" | "user";
   callSequenceNumber?: number;
   introPolicyVersion?: string;
@@ -166,6 +189,14 @@ export function createConversationTranscriptReadyV1(
       family_context_snapshot: (input.familyContextSnapshot ?? []).map(
         (item) => ({ context_id: item.id, content: item.content }),
       ),
+      ...(input.familyCareSettingsSnapshot
+        ? {
+            family_care_settings_snapshot: {
+              ai: input.familyCareSettingsSnapshot.ai,
+              privacy: input.familyCareSettingsSnapshot.privacy,
+            },
+          }
+        : {}),
       senior_engagement: {
         initiated_by: input.initiatedBy ?? "user",
         call_sequence_number: input.callSequenceNumber ?? 1,
