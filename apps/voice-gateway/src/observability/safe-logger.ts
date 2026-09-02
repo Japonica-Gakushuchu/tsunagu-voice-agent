@@ -12,6 +12,7 @@ import type {
 import type { TranscriptAnalysisErrorCode } from "../analysis/transcript-analyzer.js";
 import type { ObservationHandoffErrorCode } from "./observation-handoff.js";
 import type { FamilyContextFetchFailureReason } from "../family/family-conversation-context-client.js";
+import type { DeliveryErrorCode, DeliveryKind } from "./delivery-outbox.js";
 
 export type SafeLogEvent =
   | "call_state_changed"
@@ -37,6 +38,10 @@ export type SafeLogEvent =
   | "family_context_analysis_failed"
   | "senior_engagement_metrics_failed"
   | "outbound_call_suppressed"
+  | "delivery_outbox_queued"
+  | "delivery_outbox_retry_succeeded"
+  | "delivery_outbox_retry_failed"
+  | "delivery_outbox_dead_lettered"
   | "media_stream_rejected"
   | "realtime_provider_failed"
   | "gateway_started"
@@ -107,6 +112,9 @@ export interface SafeLogFields {
   analysisIssuePaths?: readonly string[];
   handoffErrorCode?: ObservationHandoffErrorCode;
   handoffHttpStatus?: number;
+  deliveryKind?: DeliveryKind;
+  deliveryErrorCode?: DeliveryErrorCode;
+  attemptCount?: number;
   outcome?: "completed" | "failed" | "incomplete";
   providerErrorType?: RealtimeProviderErrorType;
   providerErrorCode?: RealtimeProviderErrorCode;
