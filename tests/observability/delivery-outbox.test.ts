@@ -212,6 +212,10 @@ describe("PersistentDeliveryOutbox", () => {
       "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'delivery_outbox'",
     ).all() as Array<{ name: string }>;
     expect(indexes.map(({ name }) => name)).toContain("idx_delivery_outbox_retention");
+    const versions = migrated.prepare(
+      "SELECT version FROM schema_migrations ORDER BY version",
+    ).all() as Array<{ version: number }>;
+    expect(versions.map(({ version }) => version)).toEqual([4, 6, 7]);
     migrated.close();
   });
 

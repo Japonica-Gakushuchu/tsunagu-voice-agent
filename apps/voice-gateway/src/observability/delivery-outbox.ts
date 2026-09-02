@@ -560,7 +560,7 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
       })();
     }
     this.#database.prepare(
-      "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, CURRENT_TIMESTAMP)",
+      "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (7, CURRENT_TIMESTAMP)",
     ).run();
     this.#database.exec(`
       CREATE INDEX IF NOT EXISTS idx_delivery_outbox_retention
