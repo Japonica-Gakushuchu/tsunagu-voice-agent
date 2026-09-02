@@ -141,10 +141,10 @@ describe("PostCallAnalysisCoordinator", () => {
     const registrations: unknown[] = [];
     const saves: unknown[] = [];
     const store = {
-      registerFamilyMember: (input: unknown) => registrations.push(input),
+      registerFamilyMember: (input: unknown) => { registrations.push(input); },
       findLatest: () => undefined,
       findHistory: () => [],
-      save: (input: unknown) => saves.push(input),
+      save: (input: unknown) => { saves.push(input); },
     };
     const sendAnalysis = vi.fn(async () => 1);
     const sendCallResult = vi.fn(async () => undefined);

@@ -1,6 +1,6 @@
 import type { ConversationTranscriptReadyV1 } from "../../../../packages/contracts/src/conversation-transcript-ready-v1.js";
 import type { TranscriptAnalysis } from "./analysis-schema.js";
-import type { AnalysisStore } from "./analysis-store.js";
+import type { AnalysisStorePort } from "./analysis-store-port.js";
 import { analyzeTranscript } from "./transcript-analyzer.js";
 import type { ObservationHandoff } from "../observability/observation-handoff.js";
 import type { SubjectIdentityV1 } from "../../../../packages/contracts/src/subject-identity-v1.js";
@@ -8,11 +8,6 @@ import {
   analyzeFamilyContextInteractions,
   type FamilyContextInteraction,
 } from "./family-context-analyzer.js";
-
-type AnalysisStorePort = Pick<
-  AnalysisStore,
-  "registerFamilyMember" | "findLatest" | "findHistory" | "save"
->;
 
 type AnalyzeTranscript = (
   transcript: string,
@@ -162,12 +157,12 @@ export class PostCallAnalysisCoordinator {
     let seniorEngagementMetricsStatus: PostCallAnalysisResult["seniorEngagementMetricsStatus"];
     try {
       const transcript = formatTranscriptForAnalysis(event);
-      const previous = this.#store.findLatest(
+      const previous = await this.#store.findLatest(
         subject.family_id,
         subject.person_id,
         event.occurred_at,
       );
-      const history = this.#store.findHistory({
+      const history = await this.#store.findHistory({
         familyId: subject.family_id,
         subjectId: subject.person_id,
         before: event.occurred_at,
@@ -185,7 +180,7 @@ export class PostCallAnalysisCoordinator {
         analyzedAt: event.occurred_at,
       });
 
-      this.#store.save({
+      await this.#store.save({
         callId: event.data.call_session_id,
         familyId: subject.family_id,
         subjectId: subject.person_id,

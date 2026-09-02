@@ -252,6 +252,22 @@ describe("Voice Gateway conversation configuration", () => {
     })).toThrowError(new ConfigurationError(["TSUNAGU_OBSERVATION_API_URL"]));
   });
 
+  it("configures the remote analysis data service as an authenticated pair", () => {
+    const config = loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_DATA_API_URL: "https://data.example.test",
+      TSUNAGU_DATA_API_KEY: "d".repeat(32),
+    });
+    expect(config.dataService).toEqual({
+      baseUrl: "https://data.example.test",
+      apiKey: "d".repeat(32),
+    });
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_DATA_API_URL: "https://data.example.test",
+    })).toThrowError(new ConfigurationError(["TSUNAGU_DATA_API_URL"]));
+  });
+
   it("enables post-call analysis only with a complete Observation handoff", () => {
     const config = loadVoiceGatewayConfig({
       ...requiredEnvironment,

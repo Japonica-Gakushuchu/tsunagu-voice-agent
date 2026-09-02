@@ -204,6 +204,22 @@ const environmentSchema = z.object({
     .max(500)
     .default(25),
   DATABASE_PATH: z.string().min(1).default("data/tsunagu.db"),
+  TSUNAGU_DATA_API_URL: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().url().refine((value) => {
+      const url = new URL(value);
+      return url.protocol === "https:"
+        && !url.username
+        && !url.password
+        && url.pathname === "/"
+        && !url.search
+        && !url.hash;
+    }, "must be an HTTPS origin without credentials, path, query, or fragment").optional(),
+  ),
+  TSUNAGU_DATA_API_KEY: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().min(32).optional(),
+  ),
   FAMILY_API_TOKEN: z.preprocess(
     (value) => value === "" ? undefined : value,
     z.string().min(32).optional(),
@@ -214,6 +230,13 @@ const environmentSchema = z.object({
   ),
 }).superRefine((value, context) => {
   addStorageConfigurationIssues(value, context);
+  if (Boolean(value.TSUNAGU_DATA_API_URL) !== Boolean(value.TSUNAGU_DATA_API_KEY)) {
+    context.addIssue({
+      code: "custom",
+      path: ["TSUNAGU_DATA_API_URL"],
+      message: "the data API URL and key must be configured together",
+    });
+  }
   const destinationValues = [
     value.TSUNAGU_OBSERVATION_API_URL,
     value.TSUNAGU_OBSERVATION_INGEST_KEY,
@@ -304,6 +327,7 @@ export interface VoiceGatewayConfig {
     apiToken: string;
   };
   databasePath: string;
+  dataService?: { baseUrl: string; apiKey: string };
   storageSecurity: SensitiveDataCipherConfig;
   retention: {
     conversationDays: number;
@@ -451,6 +475,14 @@ export function loadVoiceGatewayConfig(
     postCallAnalysisEnabled:
       result.data.TSUNAGU_POST_CALL_ANALYSIS_ENABLED === "true",
     databasePath: result.data.DATABASE_PATH,
+    ...(result.data.TSUNAGU_DATA_API_URL && result.data.TSUNAGU_DATA_API_KEY
+      ? {
+          dataService: {
+            baseUrl: result.data.TSUNAGU_DATA_API_URL,
+            apiKey: result.data.TSUNAGU_DATA_API_KEY,
+          },
+        }
+      : {}),
     storageSecurity: storageConfiguration(result.data),
     retention: {
       conversationDays:

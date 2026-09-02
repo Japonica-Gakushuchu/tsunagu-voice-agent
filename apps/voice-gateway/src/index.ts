@@ -4,7 +4,9 @@ import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
 import { AnalysisStore } from "./analysis/analysis-store.js";
+import type { AnalysisStorePort } from "./analysis/analysis-store-port.js";
 import { PostCallAnalysisCoordinator } from "./analysis/post-call-analysis-coordinator.js";
+import { RemoteAnalysisStore } from "./analysis/remote-analysis-store.js";
 import { TranscriptAnalysisError } from "./analysis/transcript-analyzer.js";
 import { loadVoiceGatewayConfig } from "./config.js";
 import { DataRetentionManager } from "./database/data-retention.js";
@@ -43,15 +45,21 @@ async function main(): Promise<void> {
       })
     : undefined;
   let analysisStore: AnalysisStore | undefined;
+  let postCallStore: AnalysisStorePort | undefined;
   let postCallAnalysis: PostCallAnalysisCoordinator | undefined;
   if (
     config.postCallAnalysisEnabled
     && config.observationHandoff
     && observationHandoff
   ) {
-    analysisStore = new AnalysisStore(databasePath, {
-      cipher: sensitiveDataCipher,
-    });
+    if (config.dataService) {
+      postCallStore = new RemoteAnalysisStore(config.dataService);
+    } else {
+      analysisStore = new AnalysisStore(databasePath, {
+        cipher: sensitiveDataCipher,
+      });
+      postCallStore = analysisStore;
+    }
     postCallAnalysis = new PostCallAnalysisCoordinator({
       apiKey: config.openAiApiKey,
       model: config.openAiAnalysisModel,
@@ -59,7 +67,7 @@ async function main(): Promise<void> {
         ? { defaultIdentity: config.observationHandoff.defaultIdentity }
         : {}),
     }, {
-      store: analysisStore,
+      store: postCallStore,
       publisher: observationHandoff,
     });
   }
