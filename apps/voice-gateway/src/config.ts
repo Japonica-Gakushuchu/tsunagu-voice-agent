@@ -113,7 +113,12 @@ const environmentSchema = z.object({
     .url()
     .refine((value) => {
       const url = new URL(value);
-      return url.protocol === "https:" && url.pathname === "/" && !url.search && !url.hash;
+      return url.protocol === "https:"
+        && !url.username
+        && !url.password
+        && url.pathname === "/"
+        && !url.search
+        && !url.hash;
     }, "must be an HTTPS origin without a path, query, or fragment"),
   TWILIO_AUTH_TOKEN: z.string().min(1),
   TWILIO_ALLOWED_PHONE_NUMBERS: z.string().min(1),
@@ -151,6 +156,8 @@ const environmentSchema = z.object({
     .refine((value) => {
       const url = new URL(value);
       return url.protocol === "https:"
+        && !url.username
+        && !url.password
         && url.pathname === "/api/internal/observations"
         && !url.search
         && !url.hash;

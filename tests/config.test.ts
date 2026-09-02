@@ -238,6 +238,20 @@ describe("Voice Gateway conversation configuration", () => {
     })).toThrowError(new ConfigurationError(["TSUNAGU_OBSERVATION_API_URL"]));
   });
 
+  it("rejects credentials embedded in externally used URL configuration", () => {
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      PUBLIC_BASE_URL: "https://user:secret@voice.example.test",
+    })).toThrowError(new ConfigurationError(["PUBLIC_BASE_URL"]));
+
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      TSUNAGU_OBSERVATION_API_URL:
+        "https://user:secret@family.example.test/api/internal/observations",
+      TSUNAGU_OBSERVATION_INGEST_KEY: "x".repeat(32),
+    })).toThrowError(new ConfigurationError(["TSUNAGU_OBSERVATION_API_URL"]));
+  });
+
   it("enables post-call analysis only with a complete Observation handoff", () => {
     const config = loadVoiceGatewayConfig({
       ...requiredEnvironment,
