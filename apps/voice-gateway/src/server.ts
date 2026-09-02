@@ -23,6 +23,7 @@ import type {
   ManualTurnRealtimeProviderFactory,
   RealtimeProviderFactory,
 } from "./providers/realtime-provider.js";
+import { registerConfidentialErrorHandling } from "./security/confidential-error-handler.js";
 import { validateTwilioSignature } from "./security/twilio-signature.js";
 import {
   createTwilioMediaStreamUrl,
@@ -48,6 +49,7 @@ export async function buildVoiceGateway(
   const app = Fastify({ logger: false });
   const sessions = options.sessions ?? new CallSessionRegistry();
   const logger = options.logger ?? new ConsoleSafeLogger();
+  registerConfidentialErrorHandling(app, logger);
   const conversationPreset = getConversationPreset(
     config.conversationPresetName,
   );

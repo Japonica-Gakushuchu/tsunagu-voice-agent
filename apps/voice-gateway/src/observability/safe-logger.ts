@@ -28,6 +28,7 @@ export type SafeLogEvent =
   | "observation_handoff_failed"
   | "post_call_analysis_succeeded"
   | "post_call_analysis_failed"
+  | "api_request_failed"
   | "media_stream_rejected"
   | "realtime_provider_failed"
   | "gateway_started"
@@ -37,6 +38,7 @@ export type SafeLogEvent =
 
 export interface SafeLogFields {
   callSessionId?: string;
+  requestId?: string;
   occurredAt?: string;
   state?: CallState;
   lifecycleState?:
@@ -111,7 +113,8 @@ export interface SafeLogFields {
     | "invalid_audio_chunk"
     | "invalid_device_event"
     | "audio_already_started"
-    | "empty_audio";
+    | "empty_audio"
+    | "internal_error";
 }
 
 export interface SafeLogger {
