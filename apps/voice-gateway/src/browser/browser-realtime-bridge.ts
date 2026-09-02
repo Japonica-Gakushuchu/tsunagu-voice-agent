@@ -25,6 +25,7 @@ export class BrowserRealtimeBridge {
   #finished = false;
   #maximumDurationTimer: NodeJS.Timeout | undefined;
   #transcriptTurns: Array<{ speaker: "user" | "assistant"; text: string }> = [];
+  #pendingUserTranscripts = 0;
 
   constructor(dependencies: BrowserRealtimeBridgeDependencies) {
     this.#dependencies = dependencies;
@@ -107,13 +108,28 @@ export class BrowserRealtimeBridge {
       case "transcript_turn": {
         const text = event.text.trim();
         if (!text) return;
+        if (event.speaker === "user" && this.#pendingUserTranscripts > 0) {
+          this.#pendingUserTranscripts -= 1;
+        }
         this.#transcriptTurns.push({ speaker: event.speaker, text });
         this.#send({ type: "transcript_turn", speaker: event.speaker, text });
         return;
       }
       case "assistant_transcript_delta":
+        if (event.text) {
+          this.#send({ type: "assistant_transcript_delta", text: event.text });
+        }
+        return;
       case "input_speech_started":
+        this.#pendingUserTranscripts += 1;
+        this.#send({ type: "user_speech_started" });
+        return;
       case "response_finished":
+        while (this.#pendingUserTranscripts > 0) {
+          this.#pendingUserTranscripts -= 1;
+          this.#send({ type: "user_transcript_unavailable" });
+        }
+        this.#send({ type: "assistant_response_finished" });
         return;
       case "provider_error":
         console.warn(JSON.stringify({

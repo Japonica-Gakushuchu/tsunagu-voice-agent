@@ -92,10 +92,8 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
                 format: this.#audioFormat(this.#config.inputAudioFormat ?? "pcm16"),
                 transcription: { model: this.#config.transcriptionModel, language: "ja" },
                 turn_detection: {
-                  type: "server_vad",
-                  threshold: 0.7,
-                  prefix_padding_ms: 200,
-                  silence_duration_ms: 800,
+                  type: "semantic_vad",
+                  eagerness: "auto",
                   create_response: true,
                   interrupt_response: false,
                 },

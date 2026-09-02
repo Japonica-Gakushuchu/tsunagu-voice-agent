@@ -81,7 +81,7 @@ describe("BrowserRealtimeBridge", () => {
     expect(onSessionEnded).toHaveBeenCalledOnce();
   });
 
-  it("does not display an assistant transcript twice from deltas and response completion", async () => {
+  it("forwards assistant transcript deltas before the completed transcript", async () => {
     const provider = new FakeProvider();
     const socket = new FakeBrowserSocket();
     const bridge = new BrowserRealtimeBridge({
@@ -95,9 +95,67 @@ describe("BrowserRealtimeBridge", () => {
     provider.emit({ type: "response_finished" });
     provider.emit({ type: "transcript_turn", speaker: "assistant", text: "こんにちは" });
 
+    expect(socket.sent.filter((message) => message.includes('"type":"assistant_transcript_delta"'))).toEqual([
+      JSON.stringify({ type: "assistant_transcript_delta", text: "こんにちは" }),
+    ]);
     expect(socket.sent.filter((message) => message.includes('"type":"transcript_turn"'))).toEqual([
       JSON.stringify({ type: "transcript_turn", speaker: "assistant", text: "こんにちは" }),
     ]);
+  });
+
+  it("notifies the browser when an assistant response has finished generating", async () => {
+    const provider = new FakeProvider();
+    const socket = new FakeBrowserSocket();
+    const bridge = new BrowserRealtimeBridge({
+      socket,
+      providerFactory: () => provider,
+      maxSessionDurationMs: 180_000,
+    });
+
+    await bridge.connect();
+    provider.emit({ type: "response_finished" });
+
+    expect(socket.sent).toContain(JSON.stringify({ type: "assistant_response_finished" }));
+  });
+
+  it("reserves a user transcript before the assistant response and removes it if unavailable", async () => {
+    const provider = new FakeProvider();
+    const socket = new FakeBrowserSocket();
+    const bridge = new BrowserRealtimeBridge({
+      socket,
+      providerFactory: () => provider,
+      maxSessionDurationMs: 180_000,
+    });
+
+    await bridge.connect();
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "output_audio", payload: "YXVkaW8=" });
+    provider.emit({ type: "response_finished" });
+
+    expect(socket.sent.filter((message) => message.includes('"type":"user_'))).toEqual([
+      JSON.stringify({ type: "user_speech_started" }),
+      JSON.stringify({ type: "user_transcript_unavailable" }),
+    ]);
+    expect(socket.sent.findIndex((message) => message.includes('"type":"user_speech_started"')))
+      .toBeLessThan(socket.sent.findIndex((message) => message.includes('"type":"output_audio"')));
+  });
+
+  it("keeps a reserved user transcript when transcription completes", async () => {
+    const provider = new FakeProvider();
+    const socket = new FakeBrowserSocket();
+    const bridge = new BrowserRealtimeBridge({
+      socket,
+      providerFactory: () => provider,
+      maxSessionDurationMs: 180_000,
+    });
+
+    await bridge.connect();
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "transcript_turn", speaker: "user", text: "こんにちは" });
+    provider.emit({ type: "response_finished" });
+
+    expect(socket.sent).toContain(JSON.stringify({ type: "transcript_turn", speaker: "user", text: "こんにちは" }));
+    expect(socket.sent).not.toContain(JSON.stringify({ type: "user_transcript_unavailable" }));
   });
 
   it("keeps the browser session alive after a transient provider error", async () => {
