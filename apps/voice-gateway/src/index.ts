@@ -47,6 +47,36 @@ async function main(): Promise<void> {
     onTranscriptReady: (event) => {
       if (!postCallAnalysis) return;
       void postCallAnalysis.handle(event).then((result) => {
+        if (result.familyContextInteractionCount > 0) {
+          logger.info("family_context_interaction_detected", {
+            callSessionId: event.data.call_session_id,
+            familyContextInteractionCount:
+              result.familyContextInteractionCount,
+          });
+        }
+        if (result.familyContextInteractionSavedCount > 0) {
+          logger.info("family_context_interaction_saved", {
+            callSessionId: event.data.call_session_id,
+            familyContextInteractionCount:
+              result.familyContextInteractionSavedCount,
+          });
+        }
+        if (result.familyContextAnalysisStatus === "failed") {
+          logger.error("family_context_analysis_failed", {
+            callSessionId: event.data.call_session_id,
+            ...(result.familyContextFailureStage
+              ? {
+                  familyContextAnalysisFailureStage:
+                    result.familyContextFailureStage,
+                }
+              : {}),
+          });
+        }
+        if (result.seniorEngagementMetricsStatus === "failed") {
+          logger.error("senior_engagement_metrics_failed", {
+            callSessionId: event.data.call_session_id,
+          });
+        }
         logger.info("post_call_analysis_succeeded", {
           callSessionId: event.data.call_session_id,
           observationCount: result.observationCount,

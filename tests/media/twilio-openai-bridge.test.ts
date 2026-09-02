@@ -5,6 +5,11 @@ import type { ConversationTranscriptReadyV1 } from "../../packages/contracts/src
 import type { ConversationUxMetricsV1 } from "../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import type { SubjectIdentityV1 } from "../../packages/contracts/src/subject-identity-v1.js";
 import { CallSessionRegistry } from "../../apps/voice-gateway/src/call/session-registry.js";
+import {
+  FamilyContextFetchError,
+  type FamilyConversationContextReader,
+} from "../../apps/voice-gateway/src/family/family-conversation-context-client.js";
+import type { SeniorEngagementCallStarter } from "../../apps/voice-gateway/src/engagement/senior-engagement-client.js";
 import { TwilioOpenAiBridge, type MediaSocket } from "../../apps/voice-gateway/src/media/twilio-openai-bridge.js";
 import type { SafeLogger } from "../../apps/voice-gateway/src/observability/safe-logger.js";
 import type {
@@ -12,6 +17,7 @@ import type {
   RealtimeProviderEventListener,
   RealtimeProviderSession,
   ConversationResponseContext,
+  RealtimeProviderInitialization,
 } from "../../apps/voice-gateway/src/providers/realtime-provider.js";
 
 class FakeSocket implements MediaSocket {
@@ -130,6 +136,323 @@ function expectStallCategory(
 describe("TwilioOpenAiBridge", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("uses the person-scoped persisted call sequence for the Realtime intro", async () => {
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions, subject);
+    const provider = new FakeProvider();
+    const providerFactory = vi.fn(() => provider);
+    const seniorEngagementClient: SeniorEngagementCallStarter = {
+      prepareCall: vi.fn(async () => ({
+        accepted: true,
+        call_sequence_number: 3,
+        contact_preference: "active" as const,
+      })),
+    };
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket: new FakeSocket(),
+      sessions,
+      providerFactory,
+      seniorEngagementClient,
+      logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 330_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+
+    await bridge.handleMessage(JSON.stringify({
+      event: "start",
+      streamSid: "MZ-call-sequence",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+
+    expect(providerFactory).toHaveBeenCalledWith({
+      familyContext: [],
+      callSequenceNumber: 3,
+    });
+    expect(seniorEngagementClient.prepareCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: session.id,
+        initiatedBy: "user",
+        introPolicyVersion: "family_supported_ai_v1",
+        conversationPolicyVersion: "senior_conversation_v4",
+      }),
+    );
+    bridge.handleSocketClosed();
+  });
+
+  it("suppresses a future outbound conversation after an explicit user opt-out", async () => {
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    const sessions = new CallSessionRegistry();
+    const session = sessions.createOutbound(subject);
+    session.stateMachine.transition("validate_webhook");
+    session.stateMachine.transition("request_stream");
+    const socket = new FakeSocket();
+    const providerFactory = vi.fn(() => new FakeProvider());
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket,
+      sessions,
+      providerFactory,
+      seniorEngagementClient: {
+        prepareCall: vi.fn(async () => ({
+          accepted: false,
+          call_sequence_number: 4,
+          contact_preference: "paused_by_user" as const,
+        })),
+      },
+      logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 330_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+
+    await bridge.handleMessage(JSON.stringify({
+      event: "start",
+      streamSid: "MZ-paused-outbound",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+
+    expect(providerFactory).not.toHaveBeenCalled();
+    expect(socket.close).toHaveBeenCalledWith(1000, "contact preference paused");
+    expect(session.stateMachine.state).toBe("completed");
+  });
+
+  it("fetches subject-scoped family context before creating the Realtime provider", async () => {
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    const contexts = [{
+      id: "00000000-0000-4000-8000-000000000001",
+      content: "今週末、孫の水泳大会があります",
+      status: "active" as const,
+      usage_mode: "one_time" as const,
+      expires_at: "2026-09-06T14:59:59.999Z",
+      last_discussed_at: null,
+    }];
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions, subject);
+    const provider = new FakeProvider();
+    const providerFactory = vi.fn(
+      (initialization?: RealtimeProviderInitialization) => {
+        void initialization;
+        return provider;
+      },
+    );
+    const familyContextClient: FamilyConversationContextReader = {
+      fetchActive: vi.fn(async () => contexts),
+    };
+    const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
+    const transcriptEvents: ConversationTranscriptReadyV1[] = [];
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket: new FakeSocket(),
+      sessions,
+      providerFactory,
+      familyContextClient,
+      logger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 180_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: (event) => transcriptEvents.push(event),
+    });
+
+    await bridge.handleMessage(JSON.stringify({
+      event: "start",
+      streamSid: "MZ-context",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+
+    expect(familyContextClient.fetchActive).toHaveBeenCalledWith(subject);
+    expect(providerFactory).toHaveBeenCalledWith({
+      familyContext: contexts,
+      callSequenceNumber: 1,
+    });
+    expect(provider.connect).toHaveBeenCalledOnce();
+    expect(provider.startConversation).toHaveBeenCalledOnce();
+    expect(logger.info).toHaveBeenCalledWith(
+      "family_context_fetch_succeeded",
+      expect.objectContaining({
+        familyId: subject.family_id,
+        familyContextCount: 1,
+      }),
+    );
+    bridge.handleSocketClosed();
+    expect(transcriptEvents[0]?.data.family_context_snapshot).toEqual([{
+      context_id: contexts[0]?.id,
+      content: contexts[0]?.content,
+    }]);
+  });
+
+  it("starts Realtime normally when Family API returns no active context", async () => {
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions, subject);
+    const provider = new FakeProvider();
+    const providerFactory = vi.fn(() => provider);
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket: new FakeSocket(),
+      sessions,
+      providerFactory,
+      familyContextClient: { fetchActive: vi.fn(async () => []) },
+      logger: { info: vi.fn(), error: vi.fn() },
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 180_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+
+    await bridge.handleMessage(JSON.stringify({
+      event: "start",
+      streamSid: "MZ-no-context",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+
+    expect(providerFactory).toHaveBeenCalledWith({
+      familyContext: [],
+      callSequenceNumber: 1,
+    });
+    expect(provider.startConversation).toHaveBeenCalledOnce();
+    bridge.handleSocketClosed();
+  });
+
+  it.each([
+    new FamilyContextFetchError("timeout"),
+    new FamilyContextFetchError("http_error", { httpStatus: 500 }),
+    new FamilyContextFetchError("malformed_response"),
+  ])("continues without context when Family API fails: $reason", async (failure) => {
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions, subject);
+    const provider = new FakeProvider();
+    const providerFactory = vi.fn(() => provider);
+    const logger: SafeLogger = { info: vi.fn(), error: vi.fn() };
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket: new FakeSocket(),
+      sessions,
+      providerFactory,
+      familyContextClient: {
+        fetchActive: vi.fn(async () => Promise.reject(failure)),
+      },
+      logger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 180_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+
+    await bridge.handleMessage(JSON.stringify({
+      event: "start",
+      streamSid: "MZ-context-failure",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+
+    expect(providerFactory).toHaveBeenCalledWith({
+      familyContext: [],
+      callSequenceNumber: 1,
+    });
+    expect(provider.startConversation).toHaveBeenCalledOnce();
+    expect(logger.error).toHaveBeenCalledWith(
+      "family_context_fetch_failed",
+      expect.objectContaining({
+        familyId: subject.family_id,
+        familyContextFetchFailureReason: failure.reason,
+      }),
+    );
+    bridge.handleSocketClosed();
+  });
+
+  it("keeps Family A and Family B context isolated by the resolved call subject", async () => {
+    const subjectA = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    const subjectB = {
+      family_id: "00000000-0000-4000-8000-000000000020",
+      person_id: "00000000-0000-4000-8000-000000000021",
+    };
+    const contextByFamily = new Map([
+      [subjectA.family_id, [{
+        id: "00000000-0000-4000-8000-000000000001",
+        content: "Family A only",
+        status: "active" as const,
+        usage_mode: "one_time" as const,
+        expires_at: null,
+        last_discussed_at: null,
+      }]],
+      [subjectB.family_id, [{
+        id: "00000000-0000-4000-8000-000000000002",
+        content: "Family B only",
+        status: "active" as const,
+        usage_mode: "ongoing" as const,
+        expires_at: null,
+        last_discussed_at: "2026-09-01T06:00:00.000Z",
+      }]],
+    ]);
+    const reader: FamilyConversationContextReader = {
+      fetchActive: vi.fn(async (subject) => contextByFamily.get(subject.family_id) ?? []),
+    };
+    const initializations: RealtimeProviderInitialization[] = [];
+
+    for (const [index, subject] of [subjectA, subjectB].entries()) {
+      const sessions = new CallSessionRegistry();
+      const session = createStartedSession(sessions, subject);
+      const provider = new FakeProvider();
+      const bridge = new TwilioOpenAiBridge({
+        ...debugDefaults,
+        socket: new FakeSocket(),
+        sessions,
+        providerFactory: (initialization) => {
+          if (initialization) initializations.push(initialization);
+          return provider;
+        },
+        familyContextClient: reader,
+        logger: { info: vi.fn(), error: vi.fn() },
+        conversationPresetName: "A_STANDARD",
+        closingCueMs: 240_000,
+        maxCallDurationMs: 180_000,
+        onCompleted: vi.fn(),
+        onTranscriptReady: vi.fn(),
+      });
+      await bridge.handleMessage(JSON.stringify({
+        event: "start",
+        streamSid: `MZ-isolation-${index}`,
+        start: { customParameters: { callSessionId: session.id } },
+      }));
+      bridge.handleSocketClosed();
+    }
+
+    expect(initializations[0]?.familyContext.map((item) => item.content)).toEqual([
+      "Family A only",
+    ]);
+    expect(initializations[1]?.familyContext.map((item) => item.content)).toEqual([
+      "Family B only",
+    ]);
   });
 
   it("clears buffered Twilio audio when the caller interrupts", async () => {

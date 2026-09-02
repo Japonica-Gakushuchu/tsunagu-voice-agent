@@ -20,6 +20,7 @@ import type {
   RealtimeProviderSession,
   ConversationResponseContext,
 } from "./realtime-provider.js";
+import type { FamilyConversationContext } from "../family/family-conversation-context-client.js";
 
 export interface OpenAiRealtimeProviderConfig {
   apiKey: string;
@@ -27,6 +28,8 @@ export interface OpenAiRealtimeProviderConfig {
   voice: string;
   preset: ConversationPreset;
   memory: MockMemory;
+  familyContext: readonly FamilyConversationContext[];
+  callSequenceNumber: number;
   debugRealtimeEventLogs: boolean;
   debugServerVad: boolean;
   debugSimplePrompt: boolean;
@@ -277,6 +280,8 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
               : buildTsunaguPrompt({
                   preset: this.#config.preset,
                   memory: this.#config.memory,
+                  familyContext: this.#config.familyContext,
+                  callSequenceNumber: this.#config.callSequenceNumber,
                 }),
             max_output_tokens: this.#config.preset.maxOutputTokens,
             reasoning: { effort: "low" },
@@ -292,8 +297,9 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
       type: "response.create",
       response: {
         output_modalities: ["audio"],
-        instructions:
-          "明るく落ち着いた親しみのある声色で、Greetingとして「こんにちは、つなぐです。今日はどんな一日でしたか？」とだけ話す。過剰に丁寧な説明や自己紹介を追加しない。",
+        instructions: this.#config.callSequenceNumber === 1
+          ? "明るく落ち着いた親しみのある声色で、Greetingとして「こんにちは。ご家族からお願いされている、AIのミモリアです。今日は少しお話ししませんか？」とだけ話す。長い機能説明や追加の自己紹介をしない。"
+          : "明るく落ち着いた親しみのある声色で、Greetingとして「こんにちは、ミモリアです。今日はどんな一日でしたか？」とだけ話す。長いAI説明や追加の自己紹介をしない。",
       },
     })) return;
     this.#greetingRequested = true;
@@ -343,6 +349,8 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
         instructions: buildTsunaguPrompt({
           preset: this.#config.preset,
           memory: this.#config.memory,
+          familyContext: this.#config.familyContext,
+          callSequenceNumber: this.#config.callSequenceNumber,
           closingRequested: true,
         }),
       },
@@ -357,6 +365,8 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
         instructions: buildTsunaguPrompt({
           preset: this.#config.preset,
           memory: this.#config.memory,
+          familyContext: this.#config.familyContext,
+          callSequenceNumber: this.#config.callSequenceNumber,
         }),
       },
     });

@@ -81,7 +81,7 @@ describe("Twilio voice webhook", () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.headers["content-type"]).toContain("text/xml");
-    expect(response.body).toContain("つなぐAIとの会話です");
+    expect(response.body).toContain("ミモリアAIとの会話です");
     expect(response.body).not.toContain("医療診断や緊急通報");
     expect(response.body).toContain("<Connect>");
     expect(response.body).toContain(

@@ -104,6 +104,11 @@ describe("Voice Gateway conversation configuration", () => {
         person_id: "00000000-0000-4000-8000-000000000011",
       },
     });
+    expect(config.familyContextApi).toMatchObject({
+      apiUrl:
+        "https://family.example.test/api/internal/family-conversation-context",
+      apiToken: "x".repeat(32),
+    });
     expect(config.participantIdentities.get("+815000000001")).toEqual({
       family_id: "00000000-0000-4000-8000-000000000010",
       person_id: "00000000-0000-4000-8000-000000000011",

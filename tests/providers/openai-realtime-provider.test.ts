@@ -9,6 +9,7 @@ import {
   type ConversationPresetName,
 } from "../../packages/conversation/src/tsunagu-conversation.js";
 import { createConversationGoalState } from "../../packages/conversation/src/conversation-goals.js";
+import type { FamilyConversationContext } from "../../apps/voice-gateway/src/family/family-conversation-context-client.js";
 
 class FakeRealtimeSocket {
   readyState: number = WebSocket.CONNECTING;
@@ -82,6 +83,8 @@ function createProvider(
     presetName?: ConversationPresetName;
     audioFormat?: "pcmu" | "pcm24";
     manualTurnDetection?: boolean;
+    familyContext?: readonly FamilyConversationContext[];
+    callSequenceNumber?: number;
   } = {},
 ): OpenAiRealtimeProvider {
   return new OpenAiRealtimeProvider(
@@ -91,6 +94,8 @@ function createProvider(
       voice: "marin",
       preset: getConversationPreset(debug.presetName ?? "A_STANDARD"),
       memory: DEFAULT_MOCK_MEMORY,
+      familyContext: debug.familyContext ?? [],
+      callSequenceNumber: debug.callSequenceNumber ?? 1,
       debugRealtimeEventLogs: debug.realtimeEventLogs ?? false,
       debugServerVad: debug.serverVad ?? false,
       debugSimplePrompt: debug.simplePrompt ?? false,
@@ -161,7 +166,7 @@ describe("OpenAiRealtimeProvider", () => {
       response: {
         output_modalities: ["audio"],
         instructions: expect.stringContaining(
-          "こんにちは、つなぐです。今日はどんな一日でしたか？",
+          "ご家族からお願いされている、AIのミモリアです",
         ),
       },
     });
@@ -202,6 +207,62 @@ describe("OpenAiRealtimeProvider", () => {
         instructions: expect.stringContaining("短い相槌"),
       },
     });
+  });
+
+  it("uses a short MIMORIA greeting after the first call", async () => {
+    const socket = new FakeRealtimeSocket();
+    const provider = createProvider(socket, 10_000, { callSequenceNumber: 2 });
+    const connection = provider.connect();
+    socket.emitOpen();
+    socket.emitMessage({ type: "session.updated", session: {} });
+    await connection;
+    provider.startConversation();
+    const instructions = JSON.parse(socket.sent[1] ?? "{}").response.instructions;
+    expect(instructions).toContain("こんにちは、ミモリアです");
+    expect(instructions).not.toContain("ご家族からお願いされている、AIのミモリアです");
+    provider.close();
+  });
+
+  it("injects family context into the Realtime session instructions", async () => {
+    const socket = new FakeRealtimeSocket();
+    const provider = createProvider(socket, 10_000, {
+      familyContext: [{
+        id: "00000000-0000-4000-8000-000000000001",
+        content: "今週末、孫の水泳大会があります",
+        status: "active",
+        usage_mode: "one_time",
+        expires_at: "2026-09-06T14:59:59.999Z",
+        last_discussed_at: null,
+      }],
+    });
+
+    const connection = provider.connect();
+    socket.emitOpen();
+    const sessionUpdate = JSON.parse(socket.sent[0] ?? "{}");
+    expect(sessionUpdate.session.instructions).toContain("# Family Context");
+    expect(sessionUpdate.session.instructions).toContain(
+      "今週末、孫の水泳大会があります",
+    );
+    expect(sessionUpdate.session.instructions).toMatch(
+      /家族(?:本人)?になりすまさ(?:ず|ない)/,
+    );
+    socket.emitMessage({ type: "session.updated", session: {} });
+    await connection;
+
+    provider.activateClosing();
+    const closingUpdate = JSON.parse(socket.sent[1] ?? "{}");
+    expect(closingUpdate.session.instructions).toContain("# Family Context");
+    expect(closingUpdate.session.instructions).toContain(
+      "未使用のFamily Contextを最後に付け足さない",
+    );
+
+    provider.resumeConversation();
+    const resumedUpdate = JSON.parse(socket.sent[2] ?? "{}");
+    expect(resumedUpdate.session.instructions).toContain("# Family Context");
+    expect(resumedUpdate.session.instructions).toContain(
+      "Repeat中はFamily Contextや新しい観察Goalを出さない",
+    );
+    provider.close();
   });
 
   it("applies DEBUG_A_LOW_EAGERNESS to session.update without changing A_STANDARD controls", async () => {

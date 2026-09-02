@@ -153,6 +153,10 @@ export interface VoiceGatewayConfig {
     ingestKey: string;
     defaultIdentity?: SubjectIdentityV1;
   };
+  familyContextApi?: {
+    apiUrl: string;
+    apiToken: string;
+  };
   databasePath: string;
   familyApiToken?: string;
   deviceAuthToken?: string;
@@ -275,6 +279,13 @@ export function loadVoiceGatewayConfig(
             apiUrl: result.data.TSUNAGU_OBSERVATION_API_URL,
             ingestKey: result.data.TSUNAGU_OBSERVATION_INGEST_KEY,
             ...(defaultIdentity ? { defaultIdentity } : {}),
+          },
+          familyContextApi: {
+            apiUrl: new URL(
+              "/api/internal/family-conversation-context",
+              result.data.TSUNAGU_OBSERVATION_API_URL,
+            ).toString(),
+            apiToken: result.data.TSUNAGU_OBSERVATION_INGEST_KEY,
           },
         }
       : {}),

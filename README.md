@@ -52,6 +52,9 @@ cp .env.example .env
 | `TSUNAGU_WRITE_EVALUATION_ARTIFACTS` | 同意済みPoC通話のRestricted評価artifact保存 |
 | `TSUNAGU_EVALUATION_ARTIFACT_DIR` | 評価artifact保存先。既定はgit対象外 |
 | `MAX_CALL_DURATION_SECONDS` | 最大通話時間。30〜600秒 |
+| `TSUNAGU_OBSERVATION_API_URL` | Family Appのinternal Observation URL。Family Context取得・本人反応の保存も同じoriginの内部APIを利用 |
+| `TSUNAGU_OBSERVATION_INGEST_KEY` | Observation・call result・Family Context取得/反応で共有するサーバー間Bearer credential |
+| `TSUNAGU_PARTICIPANT_MAP_JSON` | allowlist電話番号から `family_id + person_id` への対応。Family Context取得にも使用 |
 
 日本の電話番号は、国内番号先頭の`0`を外し、`+81`を付けます。例の実番号はリポジトリへ追加しないでください。
 
@@ -79,6 +82,17 @@ Twilio Consoleで対象番号のVoice設定を開き、着信時の処理を次�
 - **Method:** `POST`
 
 allowlistへ登録した電話からTwilio番号へ着信すると、固定のAI告知後に`wss://YOUR_PUBLIC_HOST/v1/twilio/media-stream`へ双方向Streamを開始します。allowlist外または署名不正の着信は拒否します。
+
+Family App連携が設定済みで電話番号にparticipant identityがある場合、Media Stream開始時に
+activeかつ期限内のFamily Conversation Contextを最大5件取得し、MIMORIAのRealtime system
+instructionsへ背景情報として追加します。`last_discussed_at` が直近の話題は、自然な必要性が
+ない限り繰り返さない方針です。取得は1.5秒・retryなしで、timeout、5xx、不正response時も
+Contextなしで通話を継続します。本文は通常ログへ出力しません。
+
+通話後はStructured Outputをserver-sideで検証してからinteractionを保存します。保存と同じ
+Supabase RPC transactionで `last_discussed_at` を更新し、DB上の `usage_mode` が `one_time`、
+かつ本人の反応または明示的な話題拒否が確認できた場合だけsoft archiveします。`ongoing` は
+一度使ってもactiveのままです。
 
 このPhaseではアウトバウンド発信を実装していません。Realtime会話UXの確認後、次Phaseで **Tsunagu → 高齢者へのOutbound Call** を実装予定です。実通話は費用・同意・Twilio/OpenAI設定を確認し、明示的な許可を得てから手動で行います。
 

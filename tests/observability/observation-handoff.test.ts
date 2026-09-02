@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ConversationUxMetricsV1 } from "../../packages/contracts/src/conversation-ux-metrics-v1.js";
+import { createConversationTranscriptReadyV1 } from "../../packages/contracts/src/conversation-transcript-ready-v1.js";
 import {
   ObservationHandoff,
 } from "../../apps/voice-gateway/src/observability/observation-handoff.js";
@@ -49,6 +50,64 @@ const config = {
 };
 
 describe("ObservationHandoff", () => {
+  it("publishes engagement booleans and mechanical metrics without transcript text", async () => {
+    const requests: { url: string; init?: RequestInit }[] = [];
+    const handoff = new ObservationHandoff(config, {
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        requests.push({ url: String(url), ...(init ? { init } : {}) });
+        return Response.json({ stored: true }, { status: 201 });
+      }),
+    });
+    const transcriptEvent = createConversationTranscriptReadyV1({
+      callSessionId: event.data.call_session_id,
+      subject: config.defaultIdentity,
+      preset: "A_STANDARD",
+      startedAt: new Date("2026-09-01T02:59:00.000Z"),
+      endedAt: new Date(event.occurred_at),
+      completionReason: "remote_hangup",
+      transcript: [{
+        sequence: 1,
+        speaker: "user",
+        text: "外へ複製しない秘密の発話",
+        observed_at: event.occurred_at,
+      }],
+      responseStartLatenciesMs: [],
+      interruptions: 2,
+      callSequenceNumber: 2,
+    });
+
+    await handoff.sendSeniorEngagementValidation({
+      event: transcriptEvent,
+      aiIdentitySignals: {
+        askedWhoAreYou: false,
+        askedIfAi: true,
+        aiIdentityConfusion: false,
+        aiRejection: false,
+      },
+      engagementSignals: {
+        explicitPositive: true,
+        explicitNegative: false,
+        wantsToTalkAgain: true,
+        wantsLongerConversation: false,
+        conversationBurden: false,
+        requestedStopContact: false,
+      },
+    });
+
+    expect(new URL(requests[0]?.url ?? "").pathname).toBe(
+      "/api/internal/senior-engagement-metrics",
+    );
+    const body = JSON.parse(String(requests[0]?.init?.body));
+    expect(body).toMatchObject({
+      call_sequence_number: 2,
+      interruption_overlap_count: 2,
+      ai_identity_signals: { asked_if_ai: true },
+      engagement_signals: { wants_to_talk_again: true },
+    });
+    expect(body).not.toHaveProperty("transcript");
+    expect(JSON.stringify(body)).not.toContain("秘密の発話");
+  });
+
   it("sends only structured observed goals and never sends transcript text", async () => {
     const requests: { url: string; init: RequestInit | undefined }[] = [];
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -219,5 +278,40 @@ describe("ObservationHandoff", () => {
     expect(JSON.stringify(body)).not.toContain("保存しない元発話");
     expect(JSON.stringify(body)).not.toContain("evidence");
     expect(JSON.stringify(body)).not.toContain("transcript");
+  });
+
+  it("sends only safe Family Context summaries to the private endpoint", async () => {
+    const requests: { url: string; init: RequestInit | undefined }[] = [];
+    const handoff = new ObservationHandoff(config, {
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        requests.push({ url: String(url), init });
+        return Response.json({ stored: 1 }, { status: 201 });
+      }),
+    });
+
+    await expect(handoff.sendFamilyContextInteractions({
+      callSessionId: event.data.call_session_id,
+      occurredAt: event.occurred_at,
+      interactions: [{
+        context_id: "00000000-0000-4000-8000-000000000301",
+        discussed: true,
+        user_response_observed: true,
+        user_declined_topic: false,
+        family_shareable: true,
+        summary: "お孫さんの水泳大会を楽しみにしていました。",
+      }],
+    })).resolves.toBe(1);
+
+    expect(new URL(requests[0]?.url ?? "").pathname).toBe(
+      "/api/internal/family-context-interactions",
+    );
+    const body = JSON.parse(String(requests[0]?.init?.body));
+    expect(body).toMatchObject({
+      event_version: "family_context.interactions.v1",
+      family_id: config.defaultIdentity.family_id,
+      person_id: config.defaultIdentity.person_id,
+      conversation_id: event.data.call_session_id,
+    });
+    expect(JSON.stringify(body)).not.toMatch(/transcript|evidence|元発話/iu);
   });
 });

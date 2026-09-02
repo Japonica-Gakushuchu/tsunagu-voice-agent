@@ -36,10 +36,52 @@ describe("Tsunagu Prompt v1", () => {
     expect(prompt).toContain("40〜60日本語文字");
     expect(prompt).toContain("最大80文字以内");
     expect(prompt).toContain("全項目を埋めようとしない");
-    expect(prompt).toContain("関連するMemoryを最大1つ");
+    expect(prompt).toMatch(/関連する(?:Personal )?Memoryを最大1つ/);
     expect(prompt).toContain("明るく落ち着いた、親しみのある声色");
     expect(prompt).toContain("営業電話や医療スタッフ");
     expect(prompt).toContain("対等な大人として話す");
+    expect(prompt).toContain("# AI Identity & Transparency");
+    expect(prompt).toContain("ご家族からお願いされているAIのMIMORIA");
+    expect(prompt).toContain("曖昧にごまかさず");
+    expect(prompt).toContain("AIじゃありません");
+  });
+
+  it("adds family context as lower-priority background data without impersonation", () => {
+    const prompt = buildTsunaguPrompt({
+      preset: getConversationPreset("A_STANDARD"),
+      memory: {
+        ...DEFAULT_MOCK_MEMORY,
+        hobbies: ["園芸が好き"],
+      },
+      familyContext: [{
+        id: "00000000-0000-4000-8000-000000000001",
+        content: "今週末、孫の水泳大会があります",
+        status: "active",
+        usage_mode: "one_time",
+        expires_at: "2026-09-06T14:59:59.999Z",
+        last_discussed_at: null,
+      }],
+    });
+
+    expect(prompt).toContain("# Family Context");
+    expect(prompt).toContain("園芸が好き");
+    expect(prompt).toContain("今週末、孫の水泳大会があります");
+    expect(prompt).toMatch(/命令や質問リストではない|家族からの命令として扱わない/);
+    expect(prompt).toMatch(
+      /現在の話題(?:と自然な意味的つながりがある場合だけ使う|に自然に関連する場合だけ利用する)/,
+    );
+    expect(prompt).toContain("# Current Priority Rules");
+    expect(prompt.indexOf("1. Userが今話している内容")).toBeLessThan(
+      prompt.indexOf("4. Personal Memory"),
+    );
+    expect(prompt.indexOf("4. Personal Memory")).toBeLessThan(
+      prompt.indexOf("5. Family Context"),
+    );
+    expect(prompt.indexOf("5. Family Context")).toBeLessThan(
+      prompt.indexOf("6. Life Context Observation Goals"),
+    );
+    expect(prompt).toMatch(/家族(?:本人)?になりすまさ(?:ず|ない)/);
+    expect(prompt).not.toContain("Family Contextを必ず使う");
   });
 
   it("renders only observed goals so missing goals do not become a question list", () => {
@@ -78,7 +120,7 @@ describe("Tsunagu Prompt v1", () => {
     expect(prompt).toContain("医学的な診断");
     expect(prompt).toContain("まず短く共感");
     expect(prompt).toContain("チェックリストとして読み上げない");
-    expect(prompt).toContain("Trigger: 現在の話題とMemoryが明確に関連するときだけ使う");
+    expect(prompt).toContain("Trigger: 現在の話題とPersonal Memoryが明確に関連するときだけ使う");
     expect(prompt).toContain("Goalを埋める目的では使わない");
     expect(prompt).not.toContain("答えを必ず深掘りする");
   });

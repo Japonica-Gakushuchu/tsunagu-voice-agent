@@ -71,6 +71,16 @@ const PROHIBITED_GENERATED_TEXT_PATTERNS: Array<{
   },
 ];
 
+/**
+ * Family-facing projections reuse the same generated-text boundary without
+ * copying Transcript evidence into their persistence model.
+ */
+export function violatesGeneratedTextSafetyPolicy(text: string): boolean {
+  return PROHIBITED_GENERATED_TEXT_PATTERNS.some(({ pattern }) =>
+    pattern.test(text)
+  );
+}
+
 export type SafetyRuleViolation = {
   path: string;
   text: string;

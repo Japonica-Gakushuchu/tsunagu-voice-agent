@@ -12,7 +12,7 @@ import { createTwilioMediaStreamUrl } from "./media-stream-url.js";
 
 export const TWILIO_VOICE_WEBHOOK_PATH = "/v1/twilio/voice";
 
-const AI_DISCLOSURE = "つなぐAIとの会話です。";
+const AI_DISCLOSURE = "ミモリアAIとの会話です。";
 const SAFE_ENDING = "それでは、また。";
 
 export async function registerTwilioVoiceWebhook(

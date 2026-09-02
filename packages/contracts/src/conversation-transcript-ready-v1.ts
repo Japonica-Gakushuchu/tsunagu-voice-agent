@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
-import { conversationPresetNameSchema } from "../../conversation/src/tsunagu-conversation.js";
+import {
+  conversationPresetNameSchema,
+  MIMORIA_CONVERSATION_POLICY_VERSION,
+  MIMORIA_INTRO_POLICY_VERSION,
+} from "../../conversation/src/tsunagu-conversation.js";
 import { callCompletedV1Schema } from "./call-completed-v1.js";
 import {
   subjectIdentityV1Schema,
@@ -25,6 +29,25 @@ const responseStartLatencySchema = z
   })
   .strict();
 
+const familyContextSnapshotItemSchema = z
+  .object({
+    context_id: z.string().uuid(),
+    content: z.string().trim().min(1).max(160),
+  })
+  .strict();
+
+const seniorEngagementCallMetadataSchema = z.object({
+  initiated_by: z.enum(["mimoria", "user"]),
+  call_sequence_number: z.number().int().positive(),
+  intro_policy_version: z.string().trim().min(1).max(64),
+  conversation_policy_version: z.string().trim().min(1).max(64),
+  family_context_available_count: z.number().int().nonnegative().max(5),
+  repeat_request_count: z.number().int().nonnegative(),
+  explicit_goodbye_observed: z.boolean(),
+  ended_after_explicit_goodbye: z.boolean(),
+  abrupt_ending: z.boolean(),
+}).strict();
+
 export const conversationTranscriptReadyV1Schema = z
   .object({
     event_id: z.string().uuid(),
@@ -40,6 +63,11 @@ export const conversationTranscriptReadyV1Schema = z
         duration_ms: z.number().int().nonnegative(),
         completion_reason:
           callCompletedV1Schema.shape.data.shape.disconnect_reason,
+        family_context_snapshot: z
+          .array(familyContextSnapshotItemSchema)
+          .max(5)
+          .optional(),
+        senior_engagement: seniorEngagementCallMetadataSchema,
         transcript: z.array(transcriptSegmentSchema).max(1_000),
         metrics: z
           .object({
@@ -72,6 +100,28 @@ export interface CreateConversationTranscriptReadyV1Input {
   responseStartLatenciesMs: readonly number[];
   interruptions: number;
   subject?: SubjectIdentityV1;
+  familyContextSnapshot?: ReadonlyArray<{
+    id: string;
+    content: string;
+  }>;
+  initiatedBy?: "mimoria" | "user";
+  callSequenceNumber?: number;
+  introPolicyVersion?: string;
+  conversationPolicyVersion?: string;
+  conversationEnd?: {
+    explicitGoodbyeObserved: boolean;
+    endedAfterExplicitGoodbye: boolean;
+    abruptEnding: boolean;
+  };
+}
+
+export function countRepeatRequests(
+  transcript: ConversationTranscriptReadyV1["data"]["transcript"],
+): number {
+  const pattern = /(?:もう一回|もう一度|なんて言った|何て言った|何と言った|聞こえなかった|聞き取れなかった|繰り返して)/u;
+  return transcript.filter(
+    (segment) => segment.speaker === "user" && pattern.test(segment.text),
+  ).length;
 }
 
 export function createConversationTranscriptReadyV1(
@@ -113,6 +163,25 @@ export function createConversationTranscriptReadyV1(
         input.endedAt.getTime() - input.startedAt.getTime(),
       ),
       completion_reason: input.completionReason,
+      family_context_snapshot: (input.familyContextSnapshot ?? []).map(
+        (item) => ({ context_id: item.id, content: item.content }),
+      ),
+      senior_engagement: {
+        initiated_by: input.initiatedBy ?? "user",
+        call_sequence_number: input.callSequenceNumber ?? 1,
+        intro_policy_version:
+          input.introPolicyVersion ?? MIMORIA_INTRO_POLICY_VERSION,
+        conversation_policy_version:
+          input.conversationPolicyVersion ?? MIMORIA_CONVERSATION_POLICY_VERSION,
+        family_context_available_count:
+          (input.familyContextSnapshot ?? []).length,
+        repeat_request_count: countRepeatRequests(input.transcript),
+        explicit_goodbye_observed:
+          input.conversationEnd?.explicitGoodbyeObserved ?? false,
+        ended_after_explicit_goodbye:
+          input.conversationEnd?.endedAfterExplicitGoodbye ?? false,
+        abrupt_ending: input.conversationEnd?.abruptEnding ?? false,
+      },
       transcript: input.transcript,
       metrics: {
         user_turns: input.transcript.filter(

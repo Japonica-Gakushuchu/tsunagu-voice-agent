@@ -11,6 +11,7 @@ import type {
 } from "../providers/realtime-provider.js";
 import type { TranscriptAnalysisErrorCode } from "../analysis/transcript-analyzer.js";
 import type { ObservationHandoffErrorCode } from "./observation-handoff.js";
+import type { FamilyContextFetchFailureReason } from "../family/family-conversation-context-client.js";
 
 export type SafeLogEvent =
   | "call_state_changed"
@@ -28,6 +29,14 @@ export type SafeLogEvent =
   | "observation_handoff_failed"
   | "post_call_analysis_succeeded"
   | "post_call_analysis_failed"
+  | "family_context_fetch_attempted"
+  | "family_context_fetch_succeeded"
+  | "family_context_fetch_failed"
+  | "family_context_interaction_detected"
+  | "family_context_interaction_saved"
+  | "family_context_analysis_failed"
+  | "senior_engagement_metrics_failed"
+  | "outbound_call_suppressed"
   | "media_stream_rejected"
   | "realtime_provider_failed"
   | "gateway_started"
@@ -37,6 +46,7 @@ export type SafeLogEvent =
 
 export interface SafeLogFields {
   callSessionId?: string;
+  familyId?: string;
   occurredAt?: string;
   state?: CallState;
   lifecycleState?:
@@ -85,6 +95,12 @@ export interface SafeLogFields {
   responseStartLatencyMs?: number | null;
   interruptions?: number;
   observationCount?: number;
+  familyContextCount?: number;
+  familyContextFetchLatencyMs?: number;
+  familyContextFetchFailureReason?: FamilyContextFetchFailureReason;
+  familyContextHttpStatus?: number;
+  familyContextInteractionCount?: number;
+  familyContextAnalysisFailureStage?: "analysis" | "handoff";
   analysisStatus?: "normal" | "attention" | "review_required" | "skipped";
   analysisErrorCode?: TranscriptAnalysisErrorCode | "unknown";
   analysisHttpStatus?: number;
@@ -111,7 +127,8 @@ export interface SafeLogFields {
     | "invalid_audio_chunk"
     | "invalid_device_event"
     | "audio_already_started"
-    | "empty_audio";
+    | "empty_audio"
+    | "contact_paused";
 }
 
 export interface SafeLogger {

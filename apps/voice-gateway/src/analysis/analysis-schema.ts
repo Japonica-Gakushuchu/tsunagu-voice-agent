@@ -363,6 +363,25 @@ export const analysisMetadataSchema = z.object({
   analyzedAt: z.string().datetime(),
 });
 
+export const aiIdentitySignalsSchema = z.object({
+  askedWhoAreYou: z.boolean(),
+  askedIfAi: z.boolean(),
+  aiIdentityConfusion: z.boolean(),
+  aiRejection: z.boolean(),
+});
+
+export const engagementSignalsSchema = z.object({
+  explicitPositive: z.boolean(),
+  explicitNegative: z.boolean(),
+  wantsToTalkAgain: z.boolean(),
+  wantsLongerConversation: z.boolean(),
+  conversationBurden: z.boolean(),
+  requestedStopContact: z.boolean(),
+});
+
+export type AiIdentitySignals = z.infer<typeof aiIdentitySignalsSchema>;
+export type EngagementSignals = z.infer<typeof engagementSignalsSchema>;
+
 /**
  * Transcript解析AIが返すSchema.
  *
@@ -386,6 +405,20 @@ export const transcriptAnalysisSchema = z.object({
   nextCallTopics: z.array(nextCallTopicSchema),
   previousFollowUps: z.array(previousFollowUpSchema),
   conversationNotes: z.array(conversationNoteSchema).default([]),
+  aiIdentitySignals: aiIdentitySignalsSchema.default({
+    askedWhoAreYou: false,
+    askedIfAi: false,
+    aiIdentityConfusion: false,
+    aiRejection: false,
+  }),
+  engagementSignals: engagementSignalsSchema.default({
+    explicitPositive: false,
+    explicitNegative: false,
+    wantsToTalkAgain: false,
+    wantsLongerConversation: false,
+    conversationBurden: false,
+    requestedStopContact: false,
+  }),
   baselineInfo: baselineInfoSchema.default({
     status: "insufficient_history",
     historyCount: 0,

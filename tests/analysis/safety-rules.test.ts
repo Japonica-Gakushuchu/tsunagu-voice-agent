@@ -75,6 +75,20 @@ function createAnalysis(): TranscriptAnalysis {
     nextCallTopics: [],
     previousFollowUps: [],
     conversationNotes: [],
+    aiIdentitySignals: {
+      askedWhoAreYou: false,
+      askedIfAi: false,
+      aiIdentityConfusion: false,
+      aiRejection: false,
+    },
+    engagementSignals: {
+      explicitPositive: false,
+      explicitNegative: false,
+      wantsToTalkAgain: false,
+      wantsLongerConversation: false,
+      conversationBurden: false,
+      requestedStopContact: false,
+    },
     baselineInfo: {
       status: "insufficient_history",
       historyCount: 0,

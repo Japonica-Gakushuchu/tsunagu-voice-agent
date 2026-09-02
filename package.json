@@ -13,6 +13,7 @@
     "db:setup": "node --import tsx apps/voice-gateway/src/database/setup.ts",
     "db:seed": "node --import tsx apps/voice-gateway/src/database/seed.ts",
     "dev": "node --import tsx apps/voice-gateway/src/index.ts",
+    "e2e:family-context:synthetic": "node --import tsx scripts/simulate-family-context-loop.ts",
     "handoff:analysis": "node --import tsx scripts/export-analysis-handoff.ts",
     "test-call:outbound": "node --import tsx scripts/place-outbound-test-call.ts",
     "start": "node dist/apps/voice-gateway/src/index.js",

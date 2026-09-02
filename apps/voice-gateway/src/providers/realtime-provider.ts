@@ -1,6 +1,7 @@
 import type { ConversationPresetName } from "../../../../packages/conversation/src/tsunagu-conversation.js";
 import type { ConversationGoalState } from "../../../../packages/conversation/src/conversation-goals.js";
 import type { ConversationEndingResponseAction } from "../../../../packages/conversation/src/conversation-ending.js";
+import type { FamilyConversationContext } from "../family/family-conversation-context-client.js";
 
 export type RealtimeLifecycleEventType =
   | "session.updated"
@@ -127,6 +128,13 @@ export interface ManualTurnRealtimeProviderSession
   requestManualResponse(): boolean;
 }
 
-export type RealtimeProviderFactory = () => RealtimeProviderSession;
+export interface RealtimeProviderInitialization {
+  familyContext: readonly FamilyConversationContext[];
+  callSequenceNumber: number;
+}
+
+export type RealtimeProviderFactory = (
+  initialization?: RealtimeProviderInitialization,
+) => RealtimeProviderSession;
 export type ManualTurnRealtimeProviderFactory =
   () => ManualTurnRealtimeProviderSession;

@@ -1,6 +1,12 @@
 import type { ConversationUxMetricsV1 } from "../../../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import type { ConversationGoalCoverage } from "../../../../packages/conversation/src/conversation-goals.js";
 import type { TranscriptAnalysis } from "../analysis/analysis-schema.js";
+import type {
+  AiIdentitySignals,
+  EngagementSignals,
+} from "../analysis/analysis-schema.js";
+import type { ConversationTranscriptReadyV1 } from "../../../../packages/contracts/src/conversation-transcript-ready-v1.js";
+import type { FamilyContextInteraction } from "../analysis/family-context-analyzer.js";
 import type { SubjectIdentityV1 } from "../../../../packages/contracts/src/subject-identity-v1.js";
 
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -75,7 +81,11 @@ export type ObservationHandoffErrorCode =
   | "observation_request_failed"
   | "observation_http_error"
   | "call_result_request_failed"
-  | "call_result_http_error";
+  | "call_result_http_error"
+  | "family_context_request_failed"
+  | "family_context_http_error"
+  | "senior_engagement_request_failed"
+  | "senior_engagement_http_error";
 
 export class ObservationHandoff {
   readonly #config: ObservationHandoffConfig;
@@ -190,6 +200,120 @@ export class ObservationHandoff {
     }
     if (!response.ok) {
       throw new ObservationHandoffError("call_result_http_error", {
+        httpStatus: response.status,
+      });
+    }
+  }
+
+  async sendFamilyContextInteractions(input: {
+    callSessionId: string;
+    occurredAt: string;
+    interactions: readonly FamilyContextInteraction[];
+    subject?: SubjectIdentityV1;
+  }): Promise<number> {
+    if (input.interactions.length === 0) return 0;
+    const subject = this.#subject(input.subject);
+    const url = new URL(this.#config.apiUrl);
+    url.pathname = "/api/internal/family-context-interactions";
+
+    let response: Response;
+    try {
+      response = await this.#fetch(url, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${this.#config.ingestKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          event_version: "family_context.interactions.v1",
+          conversation_id: input.callSessionId,
+          family_id: subject.family_id,
+          person_id: subject.person_id,
+          conversation_at: input.occurredAt,
+          interactions: input.interactions,
+        }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch {
+      throw new ObservationHandoffError("family_context_request_failed");
+    }
+    if (!response.ok) {
+      throw new ObservationHandoffError("family_context_http_error", {
+        httpStatus: response.status,
+      });
+    }
+    return input.interactions.length;
+  }
+
+  async sendSeniorEngagementValidation(input: {
+    event: ConversationTranscriptReadyV1;
+    aiIdentitySignals: AiIdentitySignals;
+    engagementSignals: EngagementSignals;
+  }): Promise<void> {
+    const subject = this.#subject(input.event.data.subject);
+    const metadata = input.event.data.senior_engagement;
+    const url = new URL(this.#config.apiUrl);
+    url.pathname = "/api/internal/senior-engagement-metrics";
+
+    let response: Response;
+    try {
+      response = await this.#fetch(url, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${this.#config.ingestKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          event_version: "senior_engagement.call_completed.v1",
+          conversation_id: input.event.data.call_session_id,
+          family_id: subject.family_id,
+          person_id: subject.person_id,
+          started_at: input.event.data.started_at,
+          ended_at: input.event.data.ended_at,
+          duration_seconds: Math.floor(input.event.data.duration_ms / 1_000),
+          user_turn_count: input.event.data.metrics.user_turns,
+          ai_turn_count: input.event.data.metrics.assistant_turns,
+          explicit_goodbye_observed: metadata.explicit_goodbye_observed,
+          ended_after_explicit_goodbye:
+            metadata.ended_after_explicit_goodbye,
+          abrupt_ending: metadata.abrupt_ending,
+          repeat_request_count: metadata.repeat_request_count,
+          interruption_overlap_count: input.event.data.metrics.interruptions,
+          family_context_available_count:
+            metadata.family_context_available_count,
+          call_sequence_number: metadata.call_sequence_number,
+          initiated_by: metadata.initiated_by,
+          intro_policy_version: metadata.intro_policy_version,
+          conversation_policy_version: metadata.conversation_policy_version,
+          ai_identity_signals: {
+            asked_who_are_you: input.aiIdentitySignals.askedWhoAreYou,
+            asked_if_ai: input.aiIdentitySignals.askedIfAi,
+            ai_identity_confusion:
+              input.aiIdentitySignals.aiIdentityConfusion,
+            ai_rejection: input.aiIdentitySignals.aiRejection,
+          },
+          engagement_signals: {
+            explicit_positive: input.engagementSignals.explicitPositive,
+            explicit_negative: input.engagementSignals.explicitNegative,
+            wants_to_talk_again:
+              input.engagementSignals.wantsToTalkAgain,
+            wants_longer_conversation:
+              input.engagementSignals.wantsLongerConversation,
+            conversation_burden:
+              input.engagementSignals.conversationBurden,
+            requested_stop_contact:
+              input.engagementSignals.requestedStopContact,
+          },
+        }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch {
+      throw new ObservationHandoffError("senior_engagement_request_failed");
+    }
+    if (!response.ok) {
+      throw new ObservationHandoffError("senior_engagement_http_error", {
         httpStatus: response.status,
       });
     }

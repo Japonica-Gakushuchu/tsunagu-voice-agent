@@ -15,6 +15,14 @@ import { validateDeviceAuthorization } from "./device/device-auth.js";
 import { DeviceOpenAiBridge } from "./device/device-openai-bridge.js";
 import { DEVICE_MEDIA_STREAM_PATH } from "./device/device-messages.js";
 import { registerFamilyApi } from "./family/family-api.js";
+import {
+  FamilyConversationContextClient,
+  type FamilyConversationContextReader,
+} from "./family/family-conversation-context-client.js";
+import {
+  SeniorEngagementClient,
+  type SeniorEngagementCallStarter,
+} from "./engagement/senior-engagement-client.js";
 import { TwilioOpenAiBridge } from "./media/twilio-openai-bridge.js";
 import { EvaluationArtifactWriter } from "./observability/evaluation-artifact-writer.js";
 import { ConsoleSafeLogger, type SafeLogger } from "./observability/safe-logger.js";
@@ -39,6 +47,8 @@ export interface VoiceGatewayOptions {
   onTranscriptReady?(event: ConversationTranscriptReadyV1): void;
   onConversationUxMetrics?(event: ConversationUxMetricsV1): void;
   analysisStore?: AnalysisStore;
+  familyContextClient?: FamilyConversationContextReader;
+  seniorEngagementClient?: SeniorEngagementCallStarter;
 }
 
 export async function buildVoiceGateway(
@@ -56,17 +66,30 @@ export async function buildVoiceGateway(
     : undefined;
   const providerFactory =
     options.providerFactory ??
-    (() =>
+    ((initialization) =>
       new OpenAiRealtimeProvider({
         apiKey: config.openAiApiKey,
         model: config.openAiRealtimeModel,
         voice: config.openAiRealtimeVoice,
         preset: conversationPreset,
         memory: config.mockMemory,
+        familyContext: initialization?.familyContext ?? [],
+        callSequenceNumber: initialization?.callSequenceNumber ?? 1,
         debugRealtimeEventLogs: config.debugRealtimeEventLogs,
         debugServerVad: config.debugServerVad,
         debugSimplePrompt: config.debugSimplePrompt,
       }));
+  const familyContextClient = options.familyContextClient
+    ?? (config.familyContextApi
+      ? new FamilyConversationContextClient(config.familyContextApi)
+      : undefined);
+  const seniorEngagementClient = options.seniorEngagementClient
+    ?? (config.observationHandoff
+      ? new SeniorEngagementClient({
+          apiUrl: config.observationHandoff.apiUrl,
+          apiToken: config.observationHandoff.ingestKey,
+        })
+      : undefined);
 
   await app.register(formbody);
   await app.register(websocket, { options: { maxPayload: 1_000_000 } });
@@ -107,6 +130,8 @@ export async function buildVoiceGateway(
           voice: config.openAiRealtimeVoice,
           preset: conversationPreset,
           memory: config.mockMemory,
+          familyContext: [],
+          callSequenceNumber: 1,
           debugRealtimeEventLogs: config.debugRealtimeEventLogs,
           debugServerVad: false,
           debugSimplePrompt: config.debugSimplePrompt,
@@ -147,6 +172,8 @@ export async function buildVoiceGateway(
         socket,
         sessions,
         providerFactory,
+        ...(familyContextClient ? { familyContextClient } : {}),
+        ...(seniorEngagementClient ? { seniorEngagementClient } : {}),
         logger,
         conversationPresetName: conversationPreset.name,
         debugRealtimeEventLogs: config.debugRealtimeEventLogs,

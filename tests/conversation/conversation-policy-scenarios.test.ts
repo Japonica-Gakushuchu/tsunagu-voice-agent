@@ -94,7 +94,7 @@ describe("local conversation policy scenarios", () => {
       recent_events: true,
     });
     expect(prompt).toContain("庭でトマトを育てている");
-    expect(prompt).toContain("現在の話題とMemoryが明確に関連するときだけ使う");
+    expect(prompt).toContain("現在の話題とPersonal Memoryが明確に関連するときだけ使う");
     expect(prompt).toContain("Goalを埋める目的では使わない");
   });
 

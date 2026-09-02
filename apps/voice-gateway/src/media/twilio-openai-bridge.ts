@@ -9,9 +9,19 @@ import {
   ConversationEndingController,
   type ConversationEndingResponseAction,
 } from "../../../../packages/conversation/src/conversation-ending.js";
-import type { ConversationPresetName } from "../../../../packages/conversation/src/tsunagu-conversation.js";
+import {
+  MIMORIA_CONVERSATION_POLICY_VERSION,
+  MIMORIA_INTRO_POLICY_VERSION,
+  type ConversationPresetName,
+} from "../../../../packages/conversation/src/tsunagu-conversation.js";
 import type { CallSession } from "../call/session-registry.js";
 import type { CallSessionRegistry } from "../call/session-registry.js";
+import {
+  FamilyContextFetchError,
+  type FamilyConversationContext,
+  type FamilyConversationContextReader,
+} from "../family/family-conversation-context-client.js";
+import type { SeniorEngagementCallStarter } from "../engagement/senior-engagement-client.js";
 import type { SafeLogger } from "../observability/safe-logger.js";
 import type {
   RealtimeProviderEvent,
@@ -35,6 +45,8 @@ export interface TwilioOpenAiBridgeDependencies {
   socket: MediaSocket;
   sessions: CallSessionRegistry;
   providerFactory: RealtimeProviderFactory;
+  familyContextClient?: FamilyConversationContextReader;
+  seniorEngagementClient?: SeniorEngagementCallStarter;
   logger: SafeLogger;
   conversationPresetName: ConversationPresetName;
   debugRealtimeEventLogs: boolean;
@@ -95,6 +107,8 @@ export class TwilioOpenAiBridge {
   #closingCueTimer: NodeJS.Timeout | undefined;
   #softClosingResponseTimer: NodeJS.Timeout | undefined;
   #maximumDurationGraceUsed = false;
+  #familyContextSnapshot: readonly FamilyConversationContext[] = [];
+  #callSequenceNumber = 1;
   readonly #transcript: ConversationTranscriptReadyV1["data"]["transcript"] = [];
   readonly #conversationGoals = new ConversationGoalTracker();
   readonly #conversationEnding = new ConversationEndingController();
@@ -235,7 +249,21 @@ export class TwilioOpenAiBridge {
     session.stateMachine.transition("connect_realtime");
     if (!this.#armMaximumDurationDeadline(session)) return;
 
-    const provider = this.#dependencies.providerFactory();
+    const [familyContext, engagementStart] = await Promise.all([
+      this.#fetchFamilyContext(session),
+      this.#prepareSeniorEngagementCall(session),
+    ]);
+    if (this.#finished) return;
+    if (!engagementStart.accepted && session.direction === "outbound") {
+      this.#stopPausedOutbound(session);
+      return;
+    }
+    this.#callSequenceNumber = engagementStart.callSequenceNumber;
+    this.#familyContextSnapshot = familyContext;
+    const provider = this.#dependencies.providerFactory({
+      familyContext,
+      callSequenceNumber: this.#callSequenceNumber,
+    });
     this.#provider = provider;
     this.#unsubscribeProvider = provider.onEvent((event) =>
       this.#handleProviderEvent(event),
@@ -265,6 +293,93 @@ export class TwilioOpenAiBridge {
       });
       this.#dependencies.socket.close(1011, "realtime unavailable");
       this.#finish("failed", "realtime_provider_error");
+    }
+  }
+
+  async #prepareSeniorEngagementCall(session: CallSession): Promise<{
+    accepted: boolean;
+    callSequenceNumber: number;
+  }> {
+    const client = this.#dependencies.seniorEngagementClient;
+    const subject = session.subject;
+    if (client === undefined || subject === undefined) {
+      return { accepted: true, callSequenceNumber: 1 };
+    }
+    try {
+      const result = await client.prepareCall({
+        conversationId: session.id,
+        subject,
+        initiatedBy: session.direction === "inbound" ? "user" : "mimoria",
+        startedAt: session.startedAt.toISOString(),
+        introPolicyVersion: MIMORIA_INTRO_POLICY_VERSION,
+        conversationPolicyVersion: MIMORIA_CONVERSATION_POLICY_VERSION,
+      });
+      return {
+        accepted: result.accepted,
+        callSequenceNumber: result.call_sequence_number,
+      };
+    } catch {
+      // Failure-safe identity behavior: when the sequence cannot be read, use
+      // the first-call disclosure rather than risk hiding that MIMORIA is AI.
+      return { accepted: true, callSequenceNumber: 1 };
+    }
+  }
+
+  #stopPausedOutbound(session: CallSession): void {
+    this.#finished = true;
+    if (this.#maximumDurationTimer !== undefined) {
+      clearTimeout(this.#maximumDurationTimer);
+      this.#maximumDurationTimer = undefined;
+    }
+    if (this.#firstMediaTimer !== undefined) {
+      clearTimeout(this.#firstMediaTimer);
+      this.#firstMediaTimer = undefined;
+    }
+    session.stateMachine.transition("stream_stopped");
+    this.#dependencies.sessions.delete(session.id);
+    this.#dependencies.socket.close(1000, "contact preference paused");
+    this.#dependencies.logger.info("outbound_call_suppressed", {
+      callSessionId: session.id,
+      ...(session.subject ? { familyId: session.subject.family_id } : {}),
+      reason: "contact_paused",
+    });
+  }
+
+  async #fetchFamilyContext(
+    session: CallSession,
+  ): Promise<readonly FamilyConversationContext[]> {
+    const client = this.#dependencies.familyContextClient;
+    const subject = session.subject;
+    if (client === undefined || subject === undefined) return [];
+
+    const startedAt = Date.now();
+    this.#dependencies.logger.info("family_context_fetch_attempted", {
+      callSessionId: session.id,
+      familyId: subject.family_id,
+    });
+    try {
+      const items = await client.fetchActive(subject);
+      this.#dependencies.logger.info("family_context_fetch_succeeded", {
+        callSessionId: session.id,
+        familyId: subject.family_id,
+        familyContextCount: items.length,
+        familyContextFetchLatencyMs: Date.now() - startedAt,
+      });
+      return items;
+    } catch (error) {
+      this.#dependencies.logger.error("family_context_fetch_failed", {
+        callSessionId: session.id,
+        familyId: subject.family_id,
+        familyContextFetchLatencyMs: Date.now() - startedAt,
+        familyContextFetchFailureReason: error instanceof FamilyContextFetchError
+          ? error.reason
+          : "network_error",
+        ...(error instanceof FamilyContextFetchError
+            && error.httpStatus !== undefined
+          ? { familyContextHttpStatus: error.httpStatus }
+          : {}),
+      });
+      return [];
     }
   }
 
@@ -951,6 +1066,10 @@ export class TwilioOpenAiBridge {
       endedAt,
       disconnectReason: reason,
     });
+    const endingSnapshot = this.#conversationEnding.snapshot();
+    const endedAfterExplicitGoodbye =
+      endingSnapshot.explicitGoodbyeObserved &&
+      (reason === "natural_conversation_end" || reason === "remote_hangup");
     const transcriptEvent = createConversationTranscriptReadyV1({
       callSessionId: session.id,
       ...(session.subject ? { subject: session.subject } : {}),
@@ -958,20 +1077,27 @@ export class TwilioOpenAiBridge {
       startedAt: session.startedAt,
       endedAt,
       completionReason: reason,
+      familyContextSnapshot: this.#familyContextSnapshot,
       transcript: this.#transcript,
       responseStartLatenciesMs: this.#responseStartLatenciesMs,
       interruptions: this.#interruptions,
+      initiatedBy: session.direction === "inbound" ? "user" : "mimoria",
+      callSequenceNumber: this.#callSequenceNumber,
+      introPolicyVersion: MIMORIA_INTRO_POLICY_VERSION,
+      conversationPolicyVersion: MIMORIA_CONVERSATION_POLICY_VERSION,
+      conversationEnd: {
+        explicitGoodbyeObserved: endingSnapshot.explicitGoodbyeObserved,
+        endedAfterExplicitGoodbye,
+        abruptEnding: endingSnapshot.abruptEnding,
+      },
     });
-    const endingSnapshot = this.#conversationEnding.snapshot();
     const uxMetricsEvent = createConversationUxMetricsV1({
       transcriptEvent,
       goalCoverage: this.#conversationGoals.coverage(),
       conversationEnd: {
         explicit_goodbye_observed:
           endingSnapshot.explicitGoodbyeObserved,
-        ended_after_explicit_goodbye:
-          endingSnapshot.explicitGoodbyeObserved &&
-          (reason === "natural_conversation_end" || reason === "remote_hangup"),
+        ended_after_explicit_goodbye: endedAfterExplicitGoodbye,
         soft_closing_offered: endingSnapshot.softClosingOffered,
         continued_after_soft_closing:
           endingSnapshot.continuedAfterSoftClosing,

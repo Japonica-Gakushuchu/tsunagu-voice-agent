@@ -17,6 +17,10 @@ describe("conversation.transcript.ready.v1", () => {
       startedAt: new Date("2026-08-29T00:00:00.000Z"),
       endedAt: new Date("2026-08-29T00:04:00.000Z"),
       completionReason: "remote_hangup",
+      familyContextSnapshot: [{
+        id: "00000000-0000-4000-8000-000000000301",
+        content: "今週末、孫の水泳大会があります",
+      }],
       transcript: [
         {
           sequence: 1,
@@ -33,6 +37,13 @@ describe("conversation.transcript.ready.v1", () => {
       ],
       responseStartLatenciesMs: [300, 500],
       interruptions: 1,
+      callSequenceNumber: 3,
+      initiatedBy: "user",
+      conversationEnd: {
+        explicitGoodbyeObserved: true,
+        endedAfterExplicitGoodbye: true,
+        abruptEnding: false,
+      },
     });
 
     expect(conversationTranscriptReadyV1Schema.parse(event)).toEqual(event);
@@ -45,6 +56,19 @@ describe("conversation.transcript.ready.v1", () => {
     expect(event.data.subject?.person_id).toBe(
       "00000000-0000-4000-8000-000000000011",
     );
+    expect(event.data.family_context_snapshot).toEqual([{
+      context_id: "00000000-0000-4000-8000-000000000301",
+      content: "今週末、孫の水泳大会があります",
+    }]);
+    expect(event.data.senior_engagement).toMatchObject({
+      initiated_by: "user",
+      call_sequence_number: 3,
+      intro_policy_version: "family_supported_ai_v1",
+      conversation_policy_version: "senior_conversation_v4",
+      family_context_available_count: 1,
+      explicit_goodbye_observed: true,
+      ended_after_explicit_goodbye: true,
+    });
     const serialized = JSON.stringify(event);
     expect(serialized).not.toContain("phone_number");
     expect(serialized).not.toContain("twilio");

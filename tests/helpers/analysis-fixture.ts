@@ -25,6 +25,20 @@ export function createAnalysisFixture(analyzedAt = "2026-08-30T00:00:00.000Z"): 
     voiceFeatures: { volume: unknownVoiceFeature, speechRate: unknownVoiceFeature, articulation: unknownVoiceFeature },
     baselineChanges: [], safetyFlags: [], shareCandidates: [], nextCallTopics: [],
     previousFollowUps: [], conversationNotes: [],
+    aiIdentitySignals: {
+      askedWhoAreYou: false,
+      askedIfAi: false,
+      aiIdentityConfusion: false,
+      aiRejection: false,
+    },
+    engagementSignals: {
+      explicitPositive: false,
+      explicitNegative: false,
+      wantsToTalkAgain: false,
+      wantsLongerConversation: false,
+      conversationBurden: false,
+      requestedStopContact: false,
+    },
     baselineInfo: { status: "insufficient_history", historyCount: 0, minimumSamples: 3, windowSize: 30, maxAgeDays: 30 },
     analysisMetadata: { analyzedAt },
   };
