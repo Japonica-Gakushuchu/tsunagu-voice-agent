@@ -1,6 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -124,9 +125,96 @@ describe("HandoffHttpTransport", () => {
       retryable: false,
     });
   });
+
+  it("routes every asynchronous MIMORIA write through the authenticated transport", async () => {
+    const requests: { url: string; idempotencyKey: string | null }[] = [];
+    const transport = new HandoffHttpTransport({
+      apiUrl: "https://family.example.test/api/internal/observations",
+      ingestKey: "x".repeat(32),
+    }, {
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        requests.push({
+          url: String(url),
+          idempotencyKey: new Headers(init?.headers).get("idempotency-key"),
+        });
+        return new Response(null, { status: 201 });
+      }),
+    });
+
+    await transport.send({
+      kind: "family_context_interactions",
+      idempotencyKey: "family-context-interactions:call-1",
+      payload: { conversation_id: "call-1" },
+    });
+    await transport.send({
+      kind: "senior_engagement_metrics",
+      idempotencyKey: "senior-engagement-metrics:call-1",
+      payload: { conversation_id: "call-1" },
+    });
+
+    expect(requests).toEqual([
+      {
+        url: "https://family.example.test/api/internal/family-context-interactions",
+        idempotencyKey: "family-context-interactions:call-1",
+      },
+      {
+        url: "https://family.example.test/api/internal/senior-engagement-metrics",
+        idempotencyKey: "senior-engagement-metrics:call-1",
+      },
+    ]);
+  });
 });
 
 describe("PersistentDeliveryOutbox", () => {
+  it("migrates the v4 kind constraint without losing pending deliveries", async () => {
+    const path = databasePath();
+    const legacy = new Database(path);
+    legacy.exec(`
+      CREATE TABLE delivery_outbox (
+        idempotency_key TEXT PRIMARY KEY,
+        delivery_kind TEXT NOT NULL CHECK(delivery_kind IN ('observation','call_result')),
+        payload_json TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        next_attempt_at TEXT NOT NULL,
+        last_error_code TEXT NOT NULL,
+        last_http_status INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO delivery_outbox VALUES (
+        'observation:legacy', 'observation', '{}', 1, 'pending',
+        '2099-01-01T00:00:00.000Z', 'observation_request_failed', NULL,
+        '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z'
+      );
+    `);
+    legacy.close();
+    const outbox = new PersistentDeliveryOutbox(config(path), {
+      transport: new SequenceTransport([{
+        ok: false,
+        code: "senior_engagement_metrics_request_failed",
+        retryable: true,
+      }]),
+      logger: new RecordingLogger(),
+      cipher: createPlaintextTestCipher(),
+    });
+
+    await outbox.deliver({
+      kind: "senior_engagement_metrics",
+      idempotencyKey: "senior-engagement-metrics:new",
+      payload: { conversation_id: "new" },
+    });
+    expect(outbox.stats()).toEqual({ pending: 2, deadLetter: 0 });
+    await outbox.stop();
+
+    const migrated = new Database(path, { readonly: true });
+    const indexes = migrated.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'delivery_outbox'",
+    ).all() as Array<{ name: string }>;
+    expect(indexes.map(({ name }) => name)).toContain("idx_delivery_outbox_retention");
+    migrated.close();
+  });
+
   it("persists a failed delivery and retries it after process restart", async () => {
     const path = databasePath();
     let now = Date.parse("2026-09-02T00:00:00.000Z");

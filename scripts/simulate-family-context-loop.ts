@@ -16,6 +16,7 @@ const contextId = "00000000-0000-4000-8000-000000000013";
 const authUserId = "00000000-0000-4000-8000-000000000014";
 const expectedSummary =
   "お孫さんの水泳大会を楽しみにしており、写真も見たいと話していました。";
+const syntheticIngestKey = "synthetic-ingest-key-at-least-32-characters";
 
 const event: ConversationTranscriptReadyV1 = {
   event_id: "00000000-0000-4000-8000-000000000015",
@@ -91,7 +92,7 @@ async function main(): Promise<void> {
   process.env.SUPABASE_SECRET_KEY = "synthetic-secret";
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://supabase.synthetic";
   process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "synthetic-public-key";
-  process.env.OBSERVATION_INGEST_KEY = "synthetic-ingest-key";
+  process.env.OBSERVATION_INGEST_KEY = syntheticIngestKey;
 
   globalThis.fetch = async (input, init) => {
     const url = input instanceof URL ? input : new URL(String(input));
@@ -174,7 +175,7 @@ async function main(): Promise<void> {
 
   const handoff = new ObservationHandoff({
     apiUrl: "https://family.synthetic/api/internal/observations",
-    ingestKey: "synthetic-ingest-key",
+    ingestKey: syntheticIngestKey,
   }, { fetchImpl: familyApiFetch });
   const analysis = createAnalysisFixture(event.occurred_at);
   analysis.engagementSignals.explicitPositive = true;

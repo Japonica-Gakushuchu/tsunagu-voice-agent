@@ -6,13 +6,21 @@ import type { SafeLogger } from "./safe-logger.js";
 const REQUEST_TIMEOUT_MS = 5_000;
 const INITIAL_DELIVERY_LEASE_MS = REQUEST_TIMEOUT_MS + 5_000;
 
-export type DeliveryKind = "observation" | "call_result";
+export type DeliveryKind =
+  | "observation"
+  | "call_result"
+  | "family_context_interactions"
+  | "senior_engagement_metrics";
 
 export type DeliveryErrorCode =
   | "observation_request_failed"
   | "observation_http_error"
   | "call_result_request_failed"
   | "call_result_http_error"
+  | "family_context_interactions_request_failed"
+  | "family_context_interactions_http_error"
+  | "senior_engagement_metrics_request_failed"
+  | "senior_engagement_metrics_http_error"
   | "outbox_payload_invalid";
 
 export type OutboundDelivery = {
@@ -41,6 +49,8 @@ export interface ReliableDeliveryPort {
 export class HandoffHttpTransport implements DeliveryTransport {
   readonly #observationUrl: string;
   readonly #callResultUrl: string;
+  readonly #familyContextInteractionsUrl: string;
+  readonly #seniorEngagementMetricsUrl: string;
   readonly #ingestKey: string;
   readonly #fetch: typeof fetch;
 
@@ -52,20 +62,20 @@ export class HandoffHttpTransport implements DeliveryTransport {
     const callResultUrl = new URL(config.apiUrl);
     callResultUrl.pathname = "/api/internal/call-results";
     this.#callResultUrl = callResultUrl.toString();
+    const familyContextInteractionsUrl = new URL(config.apiUrl);
+    familyContextInteractionsUrl.pathname = "/api/internal/family-context-interactions";
+    this.#familyContextInteractionsUrl = familyContextInteractionsUrl.toString();
+    const seniorEngagementMetricsUrl = new URL(config.apiUrl);
+    seniorEngagementMetricsUrl.pathname = "/api/internal/senior-engagement-metrics";
+    this.#seniorEngagementMetricsUrl = seniorEngagementMetricsUrl.toString();
     this.#ingestKey = config.ingestKey;
     this.#fetch = options.fetchImpl ?? fetch;
   }
 
   async send(delivery: OutboundDelivery): Promise<DeliveryAttemptResult> {
-    const requestErrorCode = delivery.kind === "observation"
-      ? "observation_request_failed"
-      : "call_result_request_failed";
-    const httpErrorCode = delivery.kind === "observation"
-      ? "observation_http_error"
-      : "call_result_http_error";
-    const url = delivery.kind === "observation"
-      ? this.#observationUrl
-      : this.#callResultUrl;
+    const requestErrorCode = deliveryErrorCode(delivery.kind, "request");
+    const httpErrorCode = deliveryErrorCode(delivery.kind, "http");
+    const url = this.#url(delivery.kind);
 
     let response: Response;
     try {
@@ -91,6 +101,15 @@ export class HandoffHttpTransport implements DeliveryTransport {
       httpStatus: response.status,
       retryable: isRetryableStatus(response.status),
     };
+  }
+
+  #url(kind: DeliveryKind): string {
+    switch (kind) {
+      case "observation": return this.#observationUrl;
+      case "call_result": return this.#callResultUrl;
+      case "family_context_interactions": return this.#familyContextInteractionsUrl;
+      case "senior_engagement_metrics": return this.#seniorEngagementMetricsUrl;
+    }
   }
 }
 
@@ -462,9 +481,7 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
     } catch {
       return {
         ok: false,
-        code: delivery.kind === "observation"
-          ? "observation_request_failed"
-          : "call_result_request_failed",
+        code: deliveryErrorCode(delivery.kind, "request"),
         retryable: true,
       };
     }
@@ -491,7 +508,9 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
       );
       CREATE TABLE IF NOT EXISTS delivery_outbox (
         idempotency_key TEXT PRIMARY KEY,
-        delivery_kind TEXT NOT NULL CHECK(delivery_kind IN ('observation','call_result')),
+        delivery_kind TEXT NOT NULL CHECK(delivery_kind IN (
+          'observation','call_result','family_context_interactions','senior_engagement_metrics'
+        )),
         payload_json TEXT NOT NULL,
         attempt_count INTEGER NOT NULL CHECK(attempt_count >= 0),
         status TEXT NOT NULL CHECK(status IN ('pending','dead_letter')),
@@ -510,6 +529,43 @@ export class PersistentDeliveryOutbox implements ReliableDeliveryPort {
       INSERT OR IGNORE INTO schema_migrations(version, applied_at)
         VALUES (6, CURRENT_TIMESTAMP);
     `);
+
+    const table = this.#database.prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'delivery_outbox'",
+    ).get() as { sql?: string } | undefined;
+    if (!table?.sql?.includes("family_context_interactions")) {
+      this.#database.transaction(() => {
+        this.#database.exec(`
+          ALTER TABLE delivery_outbox RENAME TO delivery_outbox_v4;
+          CREATE TABLE delivery_outbox (
+            idempotency_key TEXT PRIMARY KEY,
+            delivery_kind TEXT NOT NULL CHECK(delivery_kind IN (
+              'observation','call_result','family_context_interactions','senior_engagement_metrics'
+            )),
+            payload_json TEXT NOT NULL,
+            attempt_count INTEGER NOT NULL CHECK(attempt_count >= 0),
+            status TEXT NOT NULL CHECK(status IN ('pending','dead_letter')),
+            next_attempt_at TEXT NOT NULL,
+            last_error_code TEXT NOT NULL,
+            last_http_status INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          INSERT INTO delivery_outbox
+          SELECT * FROM delivery_outbox_v4;
+          DROP TABLE delivery_outbox_v4;
+          CREATE INDEX idx_delivery_outbox_due
+            ON delivery_outbox(status, next_attempt_at);
+        `);
+      })();
+    }
+    this.#database.prepare(
+      "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, CURRENT_TIMESTAMP)",
+    ).run();
+    this.#database.exec(`
+      CREATE INDEX IF NOT EXISTS idx_delivery_outbox_retention
+        ON delivery_outbox(status, julianday(updated_at));
+    `);
   }
 }
 
@@ -519,4 +575,11 @@ function isRetryableStatus(status: number): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function deliveryErrorCode(
+  kind: DeliveryKind,
+  failure: "request" | "http",
+): DeliveryErrorCode {
+  return `${kind}_${failure}_failed`.replace("_http_failed", "_http_error") as DeliveryErrorCode;
 }

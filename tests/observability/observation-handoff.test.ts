@@ -406,7 +406,7 @@ describe("ObservationHandoff", () => {
     expect(JSON.stringify(body)).not.toMatch(/transcript|evidence|元発話/iu);
   });
 
-  it("hands observations and call results to durable delivery without failing analysis", async () => {
+  it("hands every asynchronous MIMORIA write to durable delivery", async () => {
     const deliveries: OutboundDelivery[] = [];
     const handoff = new ObservationHandoff(config, {
       delivery: {
@@ -437,6 +437,48 @@ describe("ObservationHandoff", () => {
       analysis,
       privacy: familyShareAll,
     })).resolves.toBeUndefined();
+    await expect(handoff.sendFamilyContextInteractions({
+      callSessionId: event.data.call_session_id,
+      occurredAt: event.occurred_at,
+      interactions: [{
+        context_id: "00000000-0000-4000-8000-000000000301",
+        discussed: true,
+        user_response_observed: true,
+        user_declined_topic: false,
+        family_shareable: true,
+        summary: "会話で話題への返答がありました。",
+      }],
+    })).resolves.toBe(1);
+
+    const transcriptEvent = createConversationTranscriptReadyV1({
+      callSessionId: event.data.call_session_id,
+      subject: config.defaultIdentity,
+      preset: "A_STANDARD",
+      startedAt: new Date("2026-09-01T02:59:00.000Z"),
+      endedAt: new Date(event.occurred_at),
+      completionReason: "remote_hangup",
+      transcript: [],
+      responseStartLatenciesMs: [],
+      interruptions: 0,
+      callSequenceNumber: 1,
+    });
+    await expect(handoff.sendSeniorEngagementValidation({
+      event: transcriptEvent,
+      aiIdentitySignals: {
+        askedWhoAreYou: false,
+        askedIfAi: false,
+        aiIdentityConfusion: false,
+        aiRejection: false,
+      },
+      engagementSignals: {
+        explicitPositive: false,
+        explicitNegative: false,
+        wantsToTalkAgain: false,
+        wantsLongerConversation: false,
+        conversationBurden: false,
+        requestedStopContact: false,
+      },
+    })).resolves.toBeUndefined();
 
     expect(deliveries.map(({ kind, idempotencyKey }) => ({
       kind,
@@ -450,6 +492,16 @@ describe("ObservationHandoff", () => {
       {
         kind: "call_result",
         idempotencyKey: `call-result:${event.data.call_session_id}`,
+      },
+      {
+        kind: "family_context_interactions",
+        idempotencyKey:
+          `family-context-interactions:${event.data.call_session_id}`,
+      },
+      {
+        kind: "senior_engagement_metrics",
+        idempotencyKey:
+          `senior-engagement-metrics:${event.data.call_session_id}`,
       },
     ]);
   });

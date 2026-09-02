@@ -26,8 +26,6 @@ import {
 } from "../family/family-sharing-policy.js";
 import type { FamilyPrivacySettings } from "../family/family-care-settings-client.js";
 
-const REQUEST_TIMEOUT_MS = 5_000;
-
 const OBSERVATION_MAPPINGS: readonly {
   goal: keyof ConversationGoalCoverage;
   category: ObservationCategory;
@@ -97,7 +95,6 @@ export class ObservationHandoff {
   readonly #config: ObservationHandoffConfig;
   readonly #transport: HandoffHttpTransport;
   readonly #delivery: ReliableDeliveryPort | undefined;
-  readonly #fetch: typeof fetch;
 
   constructor(
     config: ObservationHandoffConfig,
@@ -111,7 +108,6 @@ export class ObservationHandoff {
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     });
     this.#delivery = options.delivery;
-    this.#fetch = options.fetchImpl ?? fetch;
   }
 
   async send(event: ConversationUxMetricsV1): Promise<number> {
@@ -252,36 +248,18 @@ export class ObservationHandoff {
   }): Promise<number> {
     if (input.interactions.length === 0) return 0;
     const subject = this.#subject(input.subject);
-    const url = new URL(this.#config.apiUrl);
-    url.pathname = "/api/internal/family-context-interactions";
-
-    let response: Response;
-    try {
-      response = await this.#fetch(url, {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${this.#config.ingestKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
+    await this.#deliver({
+      kind: "family_context_interactions",
+      idempotencyKey: `family-context-interactions:${input.callSessionId}`,
+      payload: {
           event_version: "family_context.interactions.v1",
           conversation_id: input.callSessionId,
           family_id: subject.family_id,
           person_id: subject.person_id,
           conversation_at: input.occurredAt,
           interactions: input.interactions,
-        }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-    } catch {
-      throw new ObservationHandoffError("family_context_request_failed");
-    }
-    if (!response.ok) {
-      throw new ObservationHandoffError("family_context_http_error", {
-        httpStatus: response.status,
-      });
-    }
+      },
+    });
     return input.interactions.length;
   }
 
@@ -292,19 +270,10 @@ export class ObservationHandoff {
   }): Promise<void> {
     const subject = this.#subject(input.event.data.subject);
     const metadata = input.event.data.senior_engagement;
-    const url = new URL(this.#config.apiUrl);
-    url.pathname = "/api/internal/senior-engagement-metrics";
-
-    let response: Response;
-    try {
-      response = await this.#fetch(url, {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${this.#config.ingestKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
+    await this.#deliver({
+      kind: "senior_engagement_metrics",
+      idempotencyKey: `senior-engagement-metrics:${input.event.data.call_session_id}`,
+      payload: {
           event_version: "senior_engagement.call_completed.v1",
           conversation_id: input.event.data.call_session_id,
           family_id: subject.family_id,
@@ -345,17 +314,8 @@ export class ObservationHandoff {
             requested_stop_contact:
               input.engagementSignals.requestedStopContact,
           },
-        }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-    } catch {
-      throw new ObservationHandoffError("senior_engagement_request_failed");
-    }
-    if (!response.ok) {
-      throw new ObservationHandoffError("senior_engagement_http_error", {
-        httpStatus: response.status,
-      });
-    }
+      },
+    });
   }
 
   async #publish(
