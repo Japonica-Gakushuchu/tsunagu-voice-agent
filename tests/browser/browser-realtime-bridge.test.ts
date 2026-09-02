@@ -176,4 +176,25 @@ describe("BrowserRealtimeBridge", () => {
     expect(socket.sent).not.toContain(JSON.stringify({ type: "status", state: "ended" }));
     expect(socket.sent.some((message) => message.includes('"type":"error"'))).toBe(true);
   });
+
+  it("forwards a completed user transcription after a transient provider error", async () => {
+    const provider = new FakeProvider();
+    const socket = new FakeBrowserSocket();
+    const bridge = new BrowserRealtimeBridge({
+      socket,
+      providerFactory: () => provider,
+      maxSessionDurationMs: 180_000,
+    });
+
+    await bridge.connect();
+    provider.emit({ type: "provider_error", message: "server_vad_timeout" });
+    provider.emit({ type: "input_speech_started" });
+    provider.emit({ type: "transcript_turn", speaker: "user", text: "こんにちは" });
+
+    expect(socket.sent).toContain(JSON.stringify({
+      type: "transcript_turn", speaker: "user", text: "こんにちは",
+    }));
+    expect(socket.sent.findIndex((message) => message.includes('"type":"error"')))
+      .toBeLessThan(socket.sent.findIndex((message) => message.includes('"type":"transcript_turn"')));
+  });
 });
