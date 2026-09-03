@@ -19,7 +19,6 @@ export class RemoteAnalysisStoreError extends Error {
     this.name = "RemoteAnalysisStoreError";
   }
 }
-
 export class RemoteAnalysisStore implements AnalysisStorePort {
   readonly #baseUrl: URL;
   readonly #apiKey: string;

@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     environment: "node",
     pool: "threads",
+    maxWorkers: 1,
     include: ["tests/**/*.test.ts"],
     restoreMocks: true,
   },

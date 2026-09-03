@@ -28,4 +28,3 @@ export interface AnalysisStorePort {
     analysis: TranscriptAnalysis;
   }): void | Promise<void>;
 }
-
