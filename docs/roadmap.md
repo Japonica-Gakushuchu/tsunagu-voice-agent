@@ -227,7 +227,9 @@ allowlist限定・明示確認必須のone-shot手動テストhelperだけを、
 - 家族側Homeが5秒間隔とfocus復帰時に最新通話を再取得
 - Transcriptと根拠発話を家族側取り込みAPIで拒否
 
-通知配信・acknowledgementと失敗時の永続Outbox再試行は引き続きPhase 6の残作業です。
+失敗時の永続Outbox再試行、指数backoff、dead-letter化、保存期限による削除は
+Voice Gateway側へ実装済みです。通知の実配送・acknowledgement UI、重複抑制、
+家族からの対応結果を評価へ戻す処理は、引き続き家族アプリ側を含むPhase 6の残作業です。
 
 ## Phase 7 — Controlled Pilot
 

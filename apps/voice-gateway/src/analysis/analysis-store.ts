@@ -11,6 +11,11 @@ type NotificationRow = { event_id: string; subject_id: string; conversation_id: 
 export type StoredAnalysis = { callId: string; transcript: string; analysis: TranscriptAnalysis; analyzedAt: string };
 export type FamilyNotification = FamilyNotificationV1;
 export type FamilyRole = "senior" | "child";
+export type GoogleFamilyScope = {
+  familyId: string;
+  viewerPersonId: string;
+  subjectPersonId: string;
+};
 
 const sensitiveColumns = [
   { table: "transcripts", key: "conversation_id", columns: ["content"] },
@@ -58,6 +63,25 @@ export class AnalysisStore {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_one_senior_per_family
         ON family_members(family_id) WHERE role='senior';
+      CREATE TABLE IF NOT EXISTS google_family_memberships (
+        google_subject TEXT NOT NULL,
+        family_id TEXT NOT NULL,
+        viewer_person_id TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(google_subject, family_id),
+        FOREIGN KEY(family_id, viewer_person_id)
+          REFERENCES family_members(family_id, person_id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_google_family_memberships_subject
+        ON google_family_memberships(google_subject);
+      CREATE TABLE IF NOT EXISTS phone_subject_identities (
+        phone_number TEXT PRIMARY KEY,
+        family_id TEXT NOT NULL,
+        subject_person_id TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(family_id, subject_person_id)
+          REFERENCES family_members(family_id, person_id) ON DELETE CASCADE
+      );
       CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY, subject_id TEXT, status TEXT NOT NULL, analyzed_at TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -121,6 +145,83 @@ export class AnalysisStore {
       this.#database.prepare("INSERT OR IGNORE INTO persons(id) VALUES (?)").run(input.personId);
       this.#database.prepare(`INSERT INTO family_members(family_id,person_id,role) VALUES (?,?,?)
         ON CONFLICT(family_id,person_id) DO UPDATE SET role=excluded.role`).run(input.familyId, input.personId, input.role);
+    })();
+  }
+
+  linkGoogleUser(input: {
+    googleSubject: string;
+    familyId: string;
+    viewerPersonId: string;
+  }): void {
+    const member = this.#database.prepare(
+      "SELECT role FROM family_members WHERE family_id=? AND person_id=?",
+    ).get(input.familyId, input.viewerPersonId) as { role: string } | undefined;
+    if (member?.role !== "child") throw new Error("Google user must be a child family member");
+    this.#database.prepare(`INSERT INTO google_family_memberships
+      (google_subject,family_id,viewer_person_id) VALUES (?,?,?)
+      ON CONFLICT(google_subject,family_id) DO UPDATE SET
+        viewer_person_id=excluded.viewer_person_id`).run(
+      input.googleSubject,
+      input.familyId,
+      input.viewerPersonId,
+    );
+  }
+
+  listGoogleFamilyScopes(googleSubject: string): GoogleFamilyScope[] {
+    return this.#database.prepare(`SELECT
+      membership.family_id AS familyId,
+      membership.viewer_person_id AS viewerPersonId,
+      senior.person_id AS subjectPersonId
+      FROM google_family_memberships membership
+      JOIN family_members senior ON senior.family_id=membership.family_id
+        AND senior.role='senior'
+      WHERE membership.google_subject=?
+      ORDER BY membership.created_at,membership.family_id`).all(
+      googleSubject,
+    ) as GoogleFamilyScope[];
+  }
+
+  registerPhoneSubject(input: {
+    phoneNumber: string;
+    familyId: string;
+    subjectPersonId: string;
+  }): void {
+    const member = this.#database.prepare(
+      "SELECT role FROM family_members WHERE family_id=? AND person_id=?",
+    ).get(input.familyId, input.subjectPersonId) as { role: string } | undefined;
+    if (member?.role !== "senior") throw new Error("phone subject must be the senior member");
+    this.#database.prepare(`INSERT INTO phone_subject_identities
+      (phone_number,family_id,subject_person_id) VALUES (?,?,?)
+      ON CONFLICT(phone_number) DO UPDATE SET family_id=excluded.family_id,
+        subject_person_id=excluded.subject_person_id`).run(
+      input.phoneNumber,
+      input.familyId,
+      input.subjectPersonId,
+    );
+  }
+
+  resolvePhoneSubject(phoneNumber: string): { family_id: string; person_id: string } | undefined {
+    const row = this.#database.prepare(`SELECT family_id,subject_person_id
+      FROM phone_subject_identities WHERE phone_number=?`).get(phoneNumber) as
+      | { family_id: string; subject_person_id: string }
+      | undefined;
+    return row
+      ? { family_id: row.family_id, person_id: row.subject_person_id }
+      : undefined;
+  }
+
+  syncIdentityBinding(input: {
+    googleSubject: string;
+    familyId: string;
+    viewerPersonId: string;
+    subjectPersonId: string;
+    phoneNumber: string;
+  }): void {
+    this.#database.transaction(() => {
+      this.registerFamilyMember({ familyId: input.familyId, personId: input.viewerPersonId, role: "child" });
+      this.registerFamilyMember({ familyId: input.familyId, personId: input.subjectPersonId, role: "senior" });
+      this.linkGoogleUser({ googleSubject: input.googleSubject, familyId: input.familyId, viewerPersonId: input.viewerPersonId });
+      this.registerPhoneSubject({ phoneNumber: input.phoneNumber, familyId: input.familyId, subjectPersonId: input.subjectPersonId });
     })();
   }
 

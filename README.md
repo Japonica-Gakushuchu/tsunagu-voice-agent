@@ -60,6 +60,9 @@ cp .env.example .env
 | `TSUNAGU_OBSERVATION_API_URL` | Family Appのinternal Observation URL。Family Context取得・本人反応の保存も同じoriginの内部APIを利用 |
 | `TSUNAGU_OBSERVATION_INGEST_KEY` | Observation・call result・Family Context・家族設定で共有するサーバー間Bearer credential |
 | `TSUNAGU_PARTICIPANT_MAP_JSON` | allowlist電話番号から `family_id + person_id` への対応。Context・設定取得にも使用 |
+| `GOOGLE_CLIENT_IDS` | Google Sign-InのOAuth client ID。複数はcomma区切り。検証済みID tokenの`sub`から家族・見守り対象を解決 |
+| `TSUNAGU_TEST_CONTROL_ENABLED` | development/test限定のfixture・仮想日時API。有効化したままproduction起動は拒否 |
+| `TSUNAGU_TEST_CONTROL_TOKEN` | test control API専用の32文字以上のBearer token |
 
 日本の電話番号は、国内番号先頭の`0`を外し、`+81`を付けます。例の実番号はリポジトリへ追加しないでください。
 
@@ -150,6 +153,46 @@ Render Dashboardで **New → Blueprint** を選び、このGitHubリポジト�
 ```json
 {"+815000000001":{"family_id":"00000000-0000-4000-8000-000000000010","person_id":"00000000-0000-4000-8000-000000000011"}}
 ```
+
+## Googleユーザーと家族・見守り対象の解決
+
+`GOOGLE_CLIENT_IDS`を設定すると、`GET /v1/google/me/families`がGoogle ID tokenを検証し、
+変更されうるemailではなく検証済みのGoogle `sub`から、閲覧者が所属する全familyと各見守り対象を返します。
+クライアントが送った`family_id`やGoogle user IDだけを信用しません。電話番号は
+`phone_subject_identities`へ登録済みならTwilio webhook時にDBから自動解決され、従来の
+`TSUNAGU_PARTICIPANT_MAP_JSON`は移行用fallbackとして利用できます。
+
+```http
+GET /v1/google/me/families
+Authorization: Bearer <Google ID token>
+```
+
+電話番号の所有確認とGoogle membershipの初回登録は信頼済みの家族アプリ/backendが行う境界です。
+Voice Agentの公開APIから未検証の電話番号をGoogle userへ直接紐付けることはできません。
+家族backendは確認完了後、専用`TSUNAGU_IDENTITY_SYNC_TOKEN`を使って
+`POST /v1/internal/identity-bindings`へGoogle `sub`、family/viewer/subject ID、確認済みE.164番号を
+同期します。このAPIは同じbindingの再送を安全に更新できます。
+
+## テスト用familyと仮想日時
+
+`NODE_ENV=development`または`test`で、`TSUNAGU_TEST_CONTROL_ENABLED=true`と専用tokenを
+設定した場合だけ利用できます。productionでは設定検証に失敗して起動しません。
+
+```http
+POST /v1/test/fixtures/families
+Authorization: Bearer <test control token>
+Content-Type: application/json
+
+{
+  "google_subject": "synthetic-google-user-1",
+  "count": 3,
+  "base_date": "2026-10-15T03:00:00.000Z",
+  "phone_numbers": ["+815000000001", "+815000000002"]
+}
+```
+
+`PUT /v1/test/clock`へ`{"now":"2027-01-01T00:00:00.000Z"}`を送ると、fixture APIが使う
+仮想日時を変更できます。OS時刻や本番時刻は変更しません。
 
 `TSUNAGU_OBSERVATION_API_URL`、`TSUNAGU_POST_CALL_ANALYSIS_ENABLED`、`DATABASE_PATH`などのSecretではない本番値はBlueprintに定義済みです。CoreS3またはブラウザ端末も接続する場合だけ、Render Dashboardで32文字以上の`DEVICE_AUTH_TOKEN`を追加します。管理用Family APIを有効にする場合だけ、別の32文字以上の`FAMILY_API_TOKEN`を追加します。
 

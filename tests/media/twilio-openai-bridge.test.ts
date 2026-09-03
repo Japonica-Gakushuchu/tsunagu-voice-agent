@@ -182,6 +182,7 @@ describe("TwilioOpenAiBridge", () => {
 
     expect(providerFactory).toHaveBeenCalledWith({
       familyContext: [],
+      followUpTopics: [],
       callSequenceNumber: 3,
     });
     expect(seniorEngagementClient.prepareCall).toHaveBeenCalledWith(
@@ -189,7 +190,7 @@ describe("TwilioOpenAiBridge", () => {
         conversationId: session.id,
         initiatedBy: "user",
         introPolicyVersion: "family_supported_ai_v1",
-        conversationPolicyVersion: "senior_conversation_v4",
+        conversationPolicyVersion: "senior_conversation_v5",
       }),
     );
     bridge.handleSocketClosed();
@@ -287,6 +288,7 @@ describe("TwilioOpenAiBridge", () => {
     expect(familyContextClient.fetchActive).toHaveBeenCalledWith(subject);
     expect(providerFactory).toHaveBeenCalledWith({
       familyContext: contexts,
+      followUpTopics: [],
       callSequenceNumber: 1,
     });
     expect(provider.connect).toHaveBeenCalledOnce();
@@ -303,6 +305,53 @@ describe("TwilioOpenAiBridge", () => {
       context_id: contexts[0]?.id,
       content: contexts[0]?.content,
     }]);
+  });
+
+  it("passes subject-scoped analysis follow-ups into the Realtime provider", async () => {
+    const subject = {
+      family_id: "00000000-0000-4000-8000-000000000010",
+      person_id: "00000000-0000-4000-8000-000000000011",
+    };
+    const followUpTopics = [{
+      topic: "食事量の変化を自然に確認する",
+      reason: "前回は普段の半分と話していた",
+      priority: "high" as const,
+      required: true,
+    }];
+    const sessions = new CallSessionRegistry();
+    const session = createStartedSession(sessions, subject);
+    const provider = new FakeProvider();
+    const providerFactory = vi.fn(() => provider);
+    const followUpContextReader = {
+      fetchForSubject: vi.fn(async () => followUpTopics),
+    };
+    const bridge = new TwilioOpenAiBridge({
+      ...debugDefaults,
+      socket: new FakeSocket(),
+      sessions,
+      providerFactory,
+      followUpContextReader,
+      logger: silentLogger,
+      conversationPresetName: "A_STANDARD",
+      closingCueMs: 240_000,
+      maxCallDurationMs: 180_000,
+      onCompleted: vi.fn(),
+      onTranscriptReady: vi.fn(),
+    });
+
+    await bridge.handleMessage(JSON.stringify({
+      event: "start",
+      streamSid: "MZ-follow-up",
+      start: { customParameters: { callSessionId: session.id } },
+    }));
+
+    expect(followUpContextReader.fetchForSubject).toHaveBeenCalledWith(subject);
+    expect(providerFactory).toHaveBeenCalledWith({
+      familyContext: [],
+      followUpTopics,
+      callSequenceNumber: 1,
+    });
+    bridge.handleSocketClosed();
   });
 
   it("applies subject-scoped care settings and snapshots privacy for post-call sharing", async () => {
@@ -355,6 +404,7 @@ describe("TwilioOpenAiBridge", () => {
     expect(reader.fetchForSubject).toHaveBeenCalledWith(subject);
     expect(providerFactory).toHaveBeenCalledWith({
       familyContext: [],
+      followUpTopics: [],
       callSequenceNumber: 1,
       careSettings: settings,
     });
@@ -404,6 +454,7 @@ describe("TwilioOpenAiBridge", () => {
 
     expect(providerFactory).toHaveBeenCalledWith({
       familyContext: [],
+      followUpTopics: [],
       callSequenceNumber: 1,
       careSettings: SAFE_FAMILY_CARE_SETTINGS,
     });
@@ -449,6 +500,7 @@ describe("TwilioOpenAiBridge", () => {
 
     expect(providerFactory).toHaveBeenCalledWith({
       familyContext: [],
+      followUpTopics: [],
       callSequenceNumber: 1,
     });
     expect(provider.startConversation).toHaveBeenCalledOnce();
@@ -493,6 +545,7 @@ describe("TwilioOpenAiBridge", () => {
 
     expect(providerFactory).toHaveBeenCalledWith({
       familyContext: [],
+      followUpTopics: [],
       callSequenceNumber: 1,
     });
     expect(provider.startConversation).toHaveBeenCalledOnce();

@@ -69,3 +69,7 @@ services:
         sync: false
       - key: TSUNAGU_PARTICIPANT_MAP_JSON
         sync: false
+      - key: GOOGLE_CLIENT_IDS
+        sync: false
+      - key: TSUNAGU_IDENTITY_SYNC_TOKEN
+        sync: false

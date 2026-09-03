@@ -228,8 +228,29 @@ const environmentSchema = z.object({
     (value) => value === "" ? undefined : value,
     z.string().min(32).optional(),
   ),
+  GOOGLE_CLIENT_IDS: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().min(1).optional(),
+  ),
+  TSUNAGU_TEST_CONTROL_ENABLED: z.enum(["true", "false"]).default("false"),
+  TSUNAGU_TEST_CONTROL_TOKEN: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().min(32).optional(),
+  ),
+  TSUNAGU_IDENTITY_SYNC_TOKEN: z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.string().min(32).optional(),
+  ),
 }).superRefine((value, context) => {
   addStorageConfigurationIssues(value, context);
+  if (value.TSUNAGU_TEST_CONTROL_ENABLED === "true") {
+    if (value.NODE_ENV === "production") {
+      context.addIssue({ code: "custom", path: ["TSUNAGU_TEST_CONTROL_ENABLED"], message: "test controls are forbidden in production" });
+    }
+    if (!value.TSUNAGU_TEST_CONTROL_TOKEN) {
+      context.addIssue({ code: "custom", path: ["TSUNAGU_TEST_CONTROL_TOKEN"], message: "test controls require an API token" });
+    }
+  }
   if (Boolean(value.TSUNAGU_DATA_API_URL) !== Boolean(value.TSUNAGU_DATA_API_KEY)) {
     context.addIssue({
       code: "custom",
@@ -271,6 +292,7 @@ const environmentSchema = z.object({
       || (
         legacyIdentityCount !== legacyIdentityValues.length
         && !value.TSUNAGU_PARTICIPANT_MAP_JSON
+        && !value.GOOGLE_CLIENT_IDS
       )
     )
   ) {
@@ -343,6 +365,9 @@ export interface VoiceGatewayConfig {
   };
   familyApiToken?: string;
   deviceAuthToken?: string;
+  googleClientIds: readonly string[];
+  testControl?: { apiToken: string };
+  identitySyncToken?: string;
 }
 
 export class ConfigurationError extends Error {
@@ -446,6 +471,7 @@ export function loadVoiceGatewayConfig(
     && [...allowedPhoneNumbers].some(
       (phoneNumber) => !participantIdentities.has(phoneNumber),
     )
+    && !result.data.GOOGLE_CLIENT_IDS
   ) {
     throw new ConfigurationError(["TSUNAGU_PARTICIPANT_MAP_JSON"]);
   }
@@ -503,6 +529,15 @@ export function loadVoiceGatewayConfig(
       : {}),
     ...(result.data.DEVICE_AUTH_TOKEN
       ? { deviceAuthToken: result.data.DEVICE_AUTH_TOKEN }
+      : {}),
+    googleClientIds: result.data.GOOGLE_CLIENT_IDS
+      ?.split(",").map((value) => value.trim()).filter(Boolean) ?? [],
+    ...(result.data.TSUNAGU_TEST_CONTROL_ENABLED === "true"
+        && result.data.TSUNAGU_TEST_CONTROL_TOKEN
+      ? { testControl: { apiToken: result.data.TSUNAGU_TEST_CONTROL_TOKEN } }
+      : {}),
+    ...(result.data.TSUNAGU_IDENTITY_SYNC_TOKEN
+      ? { identitySyncToken: result.data.TSUNAGU_IDENTITY_SYNC_TOKEN }
       : {}),
     ...(result.data.TSUNAGU_OBSERVATION_API_URL
       && result.data.TSUNAGU_OBSERVATION_INGEST_KEY

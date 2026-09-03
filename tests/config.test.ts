@@ -252,6 +252,27 @@ describe("Voice Gateway conversation configuration", () => {
     })).toThrowError(new ConfigurationError(["TSUNAGU_OBSERVATION_API_URL"]));
   });
 
+  it("enables test controls only outside production with a separate token", () => {
+    const testConfig = loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      GOOGLE_CLIENT_IDS: "client-a,client-b",
+      TSUNAGU_TEST_CONTROL_ENABLED: "true",
+      TSUNAGU_TEST_CONTROL_TOKEN: "test-control-token-at-least-32-characters",
+    });
+    expect(testConfig.googleClientIds).toEqual(["client-a", "client-b"]);
+    expect(testConfig.testControl).toBeDefined();
+    expect(() => loadVoiceGatewayConfig({
+      ...requiredEnvironment,
+      NODE_ENV: "production",
+      DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+      TSUNAGU_ALLOW_PLAINTEXT_STORAGE: "false",
+      TSUNAGU_CONVERSATION_RETENTION_DAYS: "30",
+      TSUNAGU_DEAD_LETTER_RETENTION_DAYS: "30",
+      TSUNAGU_TEST_CONTROL_ENABLED: "true",
+      TSUNAGU_TEST_CONTROL_TOKEN: "test-control-token-at-least-32-characters",
+    })).toThrowError(new ConfigurationError(["TSUNAGU_TEST_CONTROL_ENABLED"]));
+  });
+
   it("configures the remote analysis data service as an authenticated pair", () => {
     const config = loadVoiceGatewayConfig({
       ...requiredEnvironment,

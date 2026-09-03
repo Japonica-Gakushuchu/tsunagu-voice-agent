@@ -9,6 +9,11 @@ import {
   validateTwilioSignature,
 } from "../security/twilio-signature.js";
 import { createTwilioMediaStreamUrl } from "./media-stream-url.js";
+import type { SubjectIdentityV1 } from "../../../../packages/contracts/src/subject-identity-v1.js";
+
+export interface PhoneSubjectResolver {
+  resolvePhoneSubject(phoneNumber: string): SubjectIdentityV1 | undefined | Promise<SubjectIdentityV1 | undefined>;
+}
 
 export const TWILIO_VOICE_WEBHOOK_PATH = "/v1/twilio/voice";
 
@@ -20,6 +25,7 @@ export async function registerTwilioVoiceWebhook(
   input: {
     config: VoiceGatewayConfig;
     sessions: CallSessionRegistry;
+    subjectResolver?: PhoneSubjectResolver;
   },
 ): Promise<void> {
   const allowlist = new PhoneNumberAllowlist(input.config.allowedPhoneNumbers);
@@ -53,7 +59,8 @@ export async function registerTwilioVoiceWebhook(
     }
     const subject = participantNumber === undefined
       ? undefined
-      : input.config.participantIdentities.get(participantNumber);
+      : input.config.participantIdentities.get(participantNumber)
+        ?? await input.subjectResolver?.resolvePhoneSubject(participantNumber);
     if (input.config.postCallAnalysisEnabled && subject === undefined) {
       return reply.code(403).type("text/plain").send("Forbidden");
     }

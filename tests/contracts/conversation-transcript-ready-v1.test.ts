@@ -84,7 +84,7 @@ describe("conversation.transcript.ready.v1", () => {
       initiated_by: "user",
       call_sequence_number: 3,
       intro_policy_version: "family_supported_ai_v1",
-      conversation_policy_version: "senior_conversation_v4",
+      conversation_policy_version: "senior_conversation_v5",
       family_context_available_count: 1,
       explicit_goodbye_observed: true,
       ended_after_explicit_goodbye: true,

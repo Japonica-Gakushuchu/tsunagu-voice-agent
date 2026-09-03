@@ -9,12 +9,17 @@ import type { ConversationTranscriptReadyV1 } from "../../../packages/contracts/
 import type { ConversationUxMetricsV1 } from "../../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import { getConversationPreset } from "../../../packages/conversation/src/tsunagu-conversation.js";
 import { AnalysisStore } from "./analysis/analysis-store.js";
+import type { ConversationFollowUpReader } from "./analysis/follow-up-context-reader.js";
 import { CallSessionRegistry } from "./call/session-registry.js";
 import type { VoiceGatewayConfig } from "./config.js";
 import { validateDeviceAuthorization } from "./device/device-auth.js";
 import { DeviceOpenAiBridge } from "./device/device-openai-bridge.js";
 import { DEVICE_MEDIA_STREAM_PATH } from "./device/device-messages.js";
 import { registerFamilyApi } from "./family/family-api.js";
+import { registerGoogleFamilyApi } from "./family/google-family-api.js";
+import { registerIdentitySyncApi } from "./family/identity-sync-api.js";
+import { GoogleIdTokenVerifier, type GoogleIdentityVerifier } from "./family/google-identity.js";
+import { registerTestControlApi } from "./testing/test-control-api.js";
 import {
   FamilyConversationContextClient,
   type FamilyConversationContextReader,
@@ -59,6 +64,8 @@ export interface VoiceGatewayOptions {
   familyContextClient?: FamilyConversationContextReader;
   familyCareSettingsClient?: FamilyCareSettingsReader;
   seniorEngagementClient?: SeniorEngagementCallStarter;
+  followUpContextReader?: ConversationFollowUpReader;
+  googleIdentityVerifier?: GoogleIdentityVerifier;
 }
 
 export async function buildVoiceGateway(
@@ -91,6 +98,7 @@ export async function buildVoiceGateway(
           : conversationPreset,
         memory: config.mockMemory,
         familyContext: initialization?.familyContext ?? [],
+        followUpTopics: initialization?.followUpTopics ?? [],
         callSequenceNumber: initialization?.callSequenceNumber ?? 1,
         debugRealtimeEventLogs: config.debugRealtimeEventLogs,
         debugServerVad: config.debugServerVad,
@@ -113,28 +121,54 @@ export async function buildVoiceGateway(
         })
       : undefined);
 
-  await app.register(formbody);
-  await app.register(websocket, { options: { maxPayload: 1_000_000 } });
-  await registerTwilioVoiceWebhook(app, { config, sessions });
-
   let ownedStore: AnalysisStore | undefined;
   let ownedStoreCipher: SensitiveDataCipher | undefined;
-  if (config.familyApiToken) {
+  let apiStore = options.analysisStore;
+  if ((config.familyApiToken || config.googleClientIds.length > 0 || config.testControl || config.identitySyncToken) && !apiStore) {
     const databasePath = resolve(process.cwd(), config.databasePath);
     await mkdir(dirname(databasePath), { recursive: true });
-    let store = options.analysisStore;
-    if (!store) {
-      const cipher = new SensitiveDataCipher(config.storageSecurity);
-      ownedStoreCipher = cipher;
-      try {
-        store = new AnalysisStore(databasePath, { cipher });
-      } catch (error) {
-        cipher.destroy();
-        throw error;
-      }
+    const cipher = new SensitiveDataCipher(config.storageSecurity);
+    ownedStoreCipher = cipher;
+    try {
+      apiStore = new AnalysisStore(databasePath, { cipher });
+      ownedStore = apiStore;
+    } catch (error) {
+      cipher.destroy();
+      throw error;
     }
-    if (!options.analysisStore) ownedStore = store;
-    await registerFamilyApi(app, { store, apiToken: config.familyApiToken });
+  }
+
+  await app.register(formbody);
+  await app.register(websocket, { options: { maxPayload: 1_000_000 } });
+  await registerTwilioVoiceWebhook(app, {
+    config,
+    sessions,
+    ...(apiStore ? { subjectResolver: apiStore } : {}),
+  });
+
+  if (config.familyApiToken && apiStore) {
+    await registerFamilyApi(app, { store: apiStore, apiToken: config.familyApiToken });
+  }
+  if (config.googleClientIds.length > 0 && apiStore) {
+    await registerGoogleFamilyApi(app, {
+      store: apiStore,
+      verifier: options.googleIdentityVerifier
+        ?? new GoogleIdTokenVerifier(config.googleClientIds),
+    });
+  }
+  if (config.testControl && apiStore) {
+    await registerTestControlApi(app, {
+      store: apiStore,
+      apiToken: config.testControl.apiToken,
+    });
+  }
+  if (config.identitySyncToken && apiStore) {
+    await registerIdentitySyncApi(app, {
+      store: apiStore,
+      apiToken: config.identitySyncToken,
+    });
+  }
+  if (ownedStore) {
     app.addHook("onClose", async () => {
       ownedStore?.close();
       ownedStoreCipher?.destroy();
@@ -167,6 +201,7 @@ export async function buildVoiceGateway(
           preset: conversationPreset,
           memory: config.mockMemory,
           familyContext: [],
+          followUpTopics: [],
           callSequenceNumber: 1,
           debugRealtimeEventLogs: config.debugRealtimeEventLogs,
           debugServerVad: false,
@@ -211,6 +246,9 @@ export async function buildVoiceGateway(
         ...(familyContextClient ? { familyContextClient } : {}),
         ...(familyCareSettingsClient ? { familyCareSettingsClient } : {}),
         ...(seniorEngagementClient ? { seniorEngagementClient } : {}),
+        ...(options.followUpContextReader
+          ? { followUpContextReader: options.followUpContextReader }
+          : {}),
         logger,
         conversationPresetName: conversationPreset.name,
         debugRealtimeEventLogs: config.debugRealtimeEventLogs,

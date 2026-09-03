@@ -5,6 +5,7 @@ import { dirname, resolve } from "node:path";
 
 import { AnalysisStore } from "./analysis/analysis-store.js";
 import type { AnalysisStorePort } from "./analysis/analysis-store-port.js";
+import { AnalysisFollowUpReader } from "./analysis/follow-up-context-reader.js";
 import { PostCallAnalysisCoordinator } from "./analysis/post-call-analysis-coordinator.js";
 import { RemoteAnalysisStore } from "./analysis/remote-analysis-store.js";
 import { TranscriptAnalysisError } from "./analysis/transcript-analyzer.js";
@@ -74,6 +75,9 @@ async function main(): Promise<void> {
   const app = await buildVoiceGateway(config, {
     logger,
     ...(analysisStore ? { analysisStore } : {}),
+    ...(postCallStore
+      ? { followUpContextReader: new AnalysisFollowUpReader(postCallStore) }
+      : {}),
     onTranscriptReady: (event) => {
       if (!postCallAnalysis) return;
       void postCallAnalysis.handle(event).then((result) => {

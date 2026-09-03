@@ -6,6 +6,7 @@ import {
   buildTsunaguPrompt,
   type ConversationPreset,
   type MockMemory,
+  type ConversationFollowUpTopic,
 } from "../../../../packages/conversation/src/tsunagu-conversation.js";
 import type {
   RealtimeProviderEvent,
@@ -29,6 +30,7 @@ export interface OpenAiRealtimeProviderConfig {
   preset: ConversationPreset;
   memory: MockMemory;
   familyContext: readonly FamilyConversationContext[];
+  followUpTopics?: readonly ConversationFollowUpTopic[];
   callSequenceNumber: number;
   debugRealtimeEventLogs: boolean;
   debugServerVad: boolean;
@@ -281,6 +283,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
                   preset: this.#config.preset,
                   memory: this.#config.memory,
                   familyContext: this.#config.familyContext,
+                  followUpTopics: this.#config.followUpTopics ?? [],
                   callSequenceNumber: this.#config.callSequenceNumber,
                 }),
             max_output_tokens: this.#config.preset.maxOutputTokens,
@@ -350,6 +353,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
           preset: this.#config.preset,
           memory: this.#config.memory,
           familyContext: this.#config.familyContext,
+          followUpTopics: this.#config.followUpTopics ?? [],
           callSequenceNumber: this.#config.callSequenceNumber,
           closingRequested: true,
         }),
@@ -366,6 +370,7 @@ export class OpenAiRealtimeProvider implements RealtimeProviderSession {
           preset: this.#config.preset,
           memory: this.#config.memory,
           familyContext: this.#config.familyContext,
+          followUpTopics: this.#config.followUpTopics ?? [],
           callSequenceNumber: this.#config.callSequenceNumber,
         }),
       },

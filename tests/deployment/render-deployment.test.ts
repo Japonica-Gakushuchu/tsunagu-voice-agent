@@ -43,18 +43,18 @@ describe("Render deployment", () => {
 
     for (const key of protectedSettings) {
       expect(blueprint).toMatch(
-        new RegExp(`- key: ${key}\\n\\s+sync: false`),
+        new RegExp(`- key: ${key}\\r?\\n\\s+sync: false`),
       );
     }
   });
 
   it("fails closed with encrypted storage and explicit production retention", () => {
-    expect(blueprint).toMatch(/- key: NODE_ENV\n\s+value: production/);
+    expect(blueprint).toMatch(/- key: NODE_ENV\r?\n\s+value: production/);
     expect(blueprint).toMatch(
-      /- key: TSUNAGU_ALLOW_PLAINTEXT_STORAGE\n\s+value: "false"/,
+      /- key: TSUNAGU_ALLOW_PLAINTEXT_STORAGE\r?\n\s+value: "false"/,
     );
     expect(blueprint).toMatch(
-      /- key: TSUNAGU_ALLOW_LEGACY_PLAINTEXT_READ\n\s+value: "false"/,
+      /- key: TSUNAGU_ALLOW_LEGACY_PLAINTEXT_READ\r?\n\s+value: "false"/,
     );
     expect(blueprint).toContain("TSUNAGU_CONVERSATION_RETENTION_DAYS");
     expect(blueprint).toContain("TSUNAGU_DEAD_LETTER_RETENTION_DAYS");

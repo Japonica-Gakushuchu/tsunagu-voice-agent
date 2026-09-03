@@ -3,6 +3,7 @@ import type { ConversationGoalState } from "../../../../packages/conversation/sr
 import type { ConversationEndingResponseAction } from "../../../../packages/conversation/src/conversation-ending.js";
 import type { FamilyConversationContext } from "../family/family-conversation-context-client.js";
 import type { FamilyCareSettings } from "../family/family-care-settings-client.js";
+import type { ConversationFollowUpTopic } from "../../../../packages/conversation/src/tsunagu-conversation.js";
 
 export type RealtimeLifecycleEventType =
   | "session.updated"
@@ -131,6 +132,7 @@ export interface ManualTurnRealtimeProviderSession
 
 export interface RealtimeProviderInitialization {
   familyContext: readonly FamilyConversationContext[];
+  followUpTopics: readonly ConversationFollowUpTopic[];
   callSequenceNumber: number;
   careSettings?: FamilyCareSettings;
 }

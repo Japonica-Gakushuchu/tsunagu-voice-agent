@@ -41,5 +41,6 @@ export function createTestConfig(): VoiceGatewayConfig {
       batchSize: 25,
     },
     deviceAuthToken: "test-device-token-at-least-32-chars",
+    googleClientIds: [],
   };
 }

@@ -18,6 +18,7 @@ describe("Tsunagu Prompt v1", () => {
     for (const section of [
       "# Role & Objective",
       "# Personality & Tone",
+      "# Participant Verification",
       "# Response Shape",
       "# User Context",
       "# Conversation Goals",
@@ -44,6 +45,10 @@ describe("Tsunagu Prompt v1", () => {
     expect(prompt).toContain("ご家族からお願いされているAIのMIMORIA");
     expect(prompt).toContain("曖昧にごまかさず");
     expect(prompt).toContain("AIじゃありません");
+    expect(prompt).toContain("みつこさんご本人ですか");
+    expect(prompt).toContain("明確に肯定するまでは未確認");
+    expect(prompt).toContain("健康・生活情報、家族から聞いた内容を一切話さない");
+    expect(prompt).toContain("本人への取り次ぎや個人情報の聞き出しを求めない");
   });
 
   it("adds family context as lower-priority background data without impersonation", () => {
@@ -71,17 +76,44 @@ describe("Tsunagu Prompt v1", () => {
       /現在の話題(?:と自然な意味的つながりがある場合だけ使う|に自然に関連する場合だけ利用する)/,
     );
     expect(prompt).toContain("# Current Priority Rules");
-    expect(prompt.indexOf("1. Userが今話している内容")).toBeLessThan(
-      prompt.indexOf("4. Personal Memory"),
+    expect(prompt.indexOf("2. Userが今話している内容")).toBeLessThan(
+      prompt.indexOf("6. Personal Memory"),
     );
-    expect(prompt.indexOf("4. Personal Memory")).toBeLessThan(
-      prompt.indexOf("5. Family Context"),
+    expect(prompt.indexOf("6. Personal Memory")).toBeLessThan(
+      prompt.indexOf("7. Family Context"),
     );
-    expect(prompt.indexOf("5. Family Context")).toBeLessThan(
-      prompt.indexOf("6. Life Context Observation Goals"),
+    expect(prompt.indexOf("7. Family Context")).toBeLessThan(
+      prompt.indexOf("8. Life Context Observation Goals"),
     );
     expect(prompt).toMatch(/家族(?:本人)?になりすまさ(?:ず|ない)/);
     expect(prompt).not.toContain("Family Contextを必ず使う");
+  });
+
+  it("uses analysis follow-up priority without overriding the current topic", () => {
+    const prompt = buildTsunaguPrompt({
+      preset: getConversationPreset("A_STANDARD"),
+      memory: DEFAULT_MOCK_MEMORY,
+      followUpTopics: [{
+        topic: "食事量が戻ったか聞く",
+        reason: "前回は普段の半分だった",
+        priority: "high",
+        required: true,
+      }, {
+        topic: "庭のトマトについて聞く",
+        reason: "前回の会話を自然に続ける",
+        priority: "low",
+        required: false,
+      }],
+    });
+
+    expect(prompt).toContain("# Previous Analysis Follow-up Topics");
+    expect(prompt).toContain("high、medium、low の順に優先");
+    expect(prompt).toContain("食事量が戻ったか聞く");
+    expect(prompt).toContain("庭のトマトについて聞く");
+    expect(prompt).toContain("highやrequiredでも、Userの現在の話題を中断");
+    expect(prompt.indexOf("2. Userが今話している内容")).toBeLessThan(
+      prompt.indexOf("5. Previous Analysis Follow-up Topics"),
+    );
   });
 
   it("renders only observed goals so missing goals do not become a question list", () => {

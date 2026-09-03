@@ -6,6 +6,8 @@ import { CallSessionRegistry } from "../../apps/voice-gateway/src/call/session-r
 import { buildVoiceGateway } from "../../apps/voice-gateway/src/server.js";
 import { TWILIO_VOICE_WEBHOOK_PATH } from "../../apps/voice-gateway/src/twilio/voice-webhook.js";
 import { createTestConfig } from "../helpers/test-config.js";
+import { AnalysisStore } from "../../apps/voice-gateway/src/analysis/analysis-store.js";
+import { createPlaintextTestCipher } from "../helpers/test-cipher.js";
 
 describe("Twilio voice webhook", () => {
   let app: FastifyInstance | undefined;
@@ -121,6 +123,45 @@ describe("Twilio voice webhook", () => {
     expect(response.statusCode).toBe(200);
     const sessionId = response.body.match(/value="([0-9a-f-]{36})"/)?.[1];
     expect(sessions.claim(sessionId ?? "")?.subject).toEqual(subject);
+  });
+
+  it("automatically resolves a registered phone without the JSON participant map", async () => {
+    const config = createTestConfig();
+    config.postCallAnalysisEnabled = true;
+    const store = new AnalysisStore(":memory:", { cipher: createPlaintextTestCipher() });
+    store.registerFamilyMember({ familyId: "family-db", personId: "senior-db", role: "senior" });
+    store.registerPhoneSubject({
+      phoneNumber: "+815000000001",
+      familyId: "family-db",
+      subjectPersonId: "senior-db",
+    });
+    const sessions = new CallSessionRegistry();
+    app = await buildVoiceGateway(config, { sessions, analysisStore: store });
+    const parameters = { From: "+815000000001" };
+    const signature = twilio.getExpectedTwilioSignature(
+      config.twilioAuthToken,
+      `${config.publicBaseUrl}${TWILIO_VOICE_WEBHOOK_PATH}`,
+      parameters,
+    );
+    const response = await app.inject({
+      method: "POST",
+      url: TWILIO_VOICE_WEBHOOK_PATH,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-twilio-signature": signature,
+      },
+      payload: new URLSearchParams(parameters).toString(),
+    });
+
+    expect(response.statusCode).toBe(200);
+    const sessionId = response.body.match(/value="([0-9a-f-]{36})"/)?.[1];
+    expect(sessions.claim(sessionId ?? "")?.subject).toEqual({
+      family_id: "family-db",
+      person_id: "senior-db",
+    });
+    await app.close();
+    app = undefined;
+    store.close();
   });
 
   it("allows a signed outbound call only when its destination is allowlisted", async () => {

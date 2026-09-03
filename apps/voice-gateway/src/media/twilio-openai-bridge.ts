@@ -15,6 +15,8 @@ import {
   type ConversationPresetName,
 } from "../../../../packages/conversation/src/tsunagu-conversation.js";
 import type { CallSession } from "../call/session-registry.js";
+import type { ConversationFollowUpReader } from "../analysis/follow-up-context-reader.js";
+import type { ConversationFollowUpTopic } from "../../../../packages/conversation/src/tsunagu-conversation.js";
 import type { CallSessionRegistry } from "../call/session-registry.js";
 import {
   FamilyContextFetchError,
@@ -54,6 +56,7 @@ export interface TwilioOpenAiBridgeDependencies {
   familyContextClient?: FamilyConversationContextReader;
   familyCareSettingsClient?: FamilyCareSettingsReader;
   seniorEngagementClient?: SeniorEngagementCallStarter;
+  followUpContextReader?: ConversationFollowUpReader;
   logger: SafeLogger;
   conversationPresetName: ConversationPresetName;
   debugRealtimeEventLogs: boolean;
@@ -257,8 +260,9 @@ export class TwilioOpenAiBridge {
     session.stateMachine.transition("connect_realtime");
     if (!this.#armMaximumDurationDeadline(session)) return;
 
-    const [familyContext, familyCareSettings, engagementStart] = await Promise.all([
+    const [familyContext, followUpTopics, familyCareSettings, engagementStart] = await Promise.all([
       this.#fetchFamilyContext(session),
+      this.#fetchFollowUpTopics(session),
       this.#fetchFamilyCareSettings(session),
       this.#prepareSeniorEngagementCall(session),
     ]);
@@ -272,6 +276,7 @@ export class TwilioOpenAiBridge {
     this.#familyCareSettingsSnapshot = familyCareSettings;
     const provider = this.#dependencies.providerFactory({
       familyContext,
+      followUpTopics,
       callSequenceNumber: this.#callSequenceNumber,
       ...(this.#dependencies.familyCareSettingsClient && session.subject
         ? { careSettings: familyCareSettings }
@@ -392,6 +397,21 @@ export class TwilioOpenAiBridge {
           ? { familyContextHttpStatus: error.httpStatus }
           : {}),
       });
+      return [];
+    }
+  }
+
+  async #fetchFollowUpTopics(
+    session: CallSession,
+  ): Promise<readonly ConversationFollowUpTopic[]> {
+    const reader = this.#dependencies.followUpContextReader;
+    const subject = session.subject;
+    if (!reader || !subject) return [];
+    try {
+      return await reader.fetchForSubject(subject);
+    } catch {
+      // Previous analysis is optional conversation context. A storage or network
+      // failure must not prevent the person from making or receiving a call.
       return [];
     }
   }
