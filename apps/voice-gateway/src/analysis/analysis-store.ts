@@ -16,6 +16,18 @@ export type GoogleFamilyScope = {
   viewerPersonId: string;
   subjectPersonId: string;
 };
+export const outboundCallStatuses = ["pending", "dialing", "ringing", "answered", "completed", "failed", "no_answer"] as const;
+export type OutboundCallStatus = (typeof outboundCallStatuses)[number];
+export type OutboundCallRequest = {
+  id: string; familyId: string; subjectId: string; status: OutboundCallStatus;
+  attemptCount: number; maxAttempts: number; twilioCallSid: string | null;
+};
+
+function validOutboundTransition(from: OutboundCallStatus, to: Exclude<OutboundCallStatus, "pending" | "dialing">): boolean {
+  return (from === "dialing" && ["ringing", "answered", "completed", "failed", "no_answer"].includes(to))
+    || (from === "ringing" && ["answered", "completed", "failed", "no_answer"].includes(to))
+    || (from === "answered" && ["completed", "failed"].includes(to));
+}
 
 const sensitiveColumns = [
   { table: "transcripts", key: "conversation_id", columns: ["content"] },
@@ -132,10 +144,36 @@ export class AnalysisStore {
       CREATE INDEX IF NOT EXISTS idx_family_notifications_pending ON family_notifications(status, created_at);
       CREATE INDEX IF NOT EXISTS idx_family_notifications_conversation_status
         ON family_notifications(conversation_id, status);
+      CREATE TABLE IF NOT EXISTS outbound_call_requests (
+        id TEXT PRIMARY KEY,
+        family_id TEXT NOT NULL,
+        subject_person_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','dialing','ringing','answered','completed','failed','no_answer')),
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL,
+        twilio_call_sid TEXT UNIQUE,
+        last_error_code TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(family_id, subject_person_id) REFERENCES family_members(family_id, person_id) ON DELETE CASCADE
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_outbound_calls_one_active_subject
+        ON outbound_call_requests(family_id, subject_person_id)
+        WHERE status IN ('pending','dialing','ringing','answered');
+      CREATE INDEX IF NOT EXISTS idx_outbound_calls_active ON outbound_call_requests(status, created_at);
+      CREATE TABLE IF NOT EXISTS outbound_call_opt_outs (
+        family_id TEXT NOT NULL,
+        subject_person_id TEXT NOT NULL,
+        opted_out INTEGER NOT NULL CHECK(opted_out IN (0,1)),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(family_id, subject_person_id),
+        FOREIGN KEY(family_id, subject_person_id) REFERENCES family_members(family_id, person_id) ON DELETE CASCADE
+      );
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, CURRENT_TIMESTAMP);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (6, CURRENT_TIMESTAMP);
     `);
   }
 
@@ -208,6 +246,80 @@ export class AnalysisStore {
     return row
       ? { family_id: row.family_id, person_id: row.subject_person_id }
       : undefined;
+  }
+
+  resolveSubjectPhone(familyId: string, subjectId: string): string | undefined {
+    const row = this.#database.prepare(`SELECT phone_number FROM phone_subject_identities
+      WHERE family_id=? AND subject_person_id=?`).get(familyId, subjectId) as { phone_number: string } | undefined;
+    return row?.phone_number;
+  }
+
+  setOutboundCallOptOut(input: { familyId: string; subjectId: string; optedOut: boolean }): void {
+    const member = this.#database.prepare("SELECT role FROM family_members WHERE family_id=? AND person_id=?")
+      .get(input.familyId, input.subjectId) as { role: string } | undefined;
+    if (member?.role !== "senior") throw new Error("outbound call subject must be the senior member");
+    this.#database.prepare(`INSERT INTO outbound_call_opt_outs(family_id,subject_person_id,opted_out,updated_at)
+      VALUES (?,?,?,?) ON CONFLICT(family_id,subject_person_id) DO UPDATE SET opted_out=excluded.opted_out,updated_at=excluded.updated_at`)
+      .run(input.familyId, input.subjectId, input.optedOut ? 1 : 0, new Date().toISOString());
+  }
+
+  isOutboundCallOptedOut(familyId: string, subjectId: string): boolean {
+    const row = this.#database.prepare("SELECT opted_out FROM outbound_call_opt_outs WHERE family_id=? AND subject_person_id=?")
+      .get(familyId, subjectId) as { opted_out: number } | undefined;
+    return row?.opted_out === 1;
+  }
+
+  createOutboundCallRequest(input: { id: string; familyId: string; subjectId: string; maxAttempts: number; createdAt?: string }): OutboundCallRequest {
+    if (!Number.isInteger(input.maxAttempts) || input.maxAttempts < 1) throw new Error("invalid max attempts");
+    const member = this.#database.prepare("SELECT role FROM family_members WHERE family_id=? AND person_id=?")
+      .get(input.familyId, input.subjectId) as { role: string } | undefined;
+    if (member?.role !== "senior") throw new Error("outbound call subject must be the senior member");
+    const now = input.createdAt ?? new Date().toISOString();
+    this.#database.prepare(`INSERT INTO outbound_call_requests(id,family_id,subject_person_id,status,max_attempts,created_at,updated_at)
+      VALUES (?,?,?,'pending',?,?,?)`).run(input.id, input.familyId, input.subjectId, input.maxAttempts, now, now);
+    return this.getOutboundCallRequest(input.id)!;
+  }
+
+  getOutboundCallRequest(id: string): OutboundCallRequest | undefined {
+    const row = this.#database.prepare(`SELECT id,family_id,subject_person_id,status,attempt_count,max_attempts,twilio_call_sid
+      FROM outbound_call_requests WHERE id=?`).get(id) as { id: string; family_id: string; subject_person_id: string; status: OutboundCallStatus; attempt_count: number; max_attempts: number; twilio_call_sid: string | null } | undefined;
+    return row ? { id: row.id, familyId: row.family_id, subjectId: row.subject_person_id, status: row.status, attemptCount: row.attempt_count, maxAttempts: row.max_attempts, twilioCallSid: row.twilio_call_sid } : undefined;
+  }
+
+  countActiveOutboundCalls(): number {
+    return (this.#database.prepare("SELECT COUNT(*) count FROM outbound_call_requests WHERE status IN ('pending','dialing','ringing','answered')").get() as { count: number }).count;
+  }
+
+  getActiveOutboundCallForSubject(familyId: string, subjectId: string): OutboundCallRequest | undefined {
+    const row = this.#database.prepare(`SELECT id FROM outbound_call_requests WHERE family_id=? AND subject_person_id=?
+      AND status IN ('pending','dialing','ringing','answered') LIMIT 1`).get(familyId, subjectId) as { id: string } | undefined;
+    return row ? this.getOutboundCallRequest(row.id) : undefined;
+  }
+
+  beginOutboundDial(id: string): OutboundCallRequest | undefined {
+    this.#database.prepare(`UPDATE outbound_call_requests SET status='dialing',attempt_count=attempt_count+1,updated_at=?
+      WHERE id=? AND status='pending' AND attempt_count<max_attempts`).run(new Date().toISOString(), id);
+    return this.getOutboundCallRequest(id);
+  }
+
+  attachOutboundTwilioCall(id: string, sid: string): OutboundCallRequest | undefined {
+    this.#database.prepare("UPDATE outbound_call_requests SET twilio_call_sid=?,updated_at=? WHERE id=? AND status='dialing'")
+      .run(sid, new Date().toISOString(), id);
+    return this.getOutboundCallRequest(id);
+  }
+
+  failOutboundCall(id: string, errorCode: string): void {
+    this.#database.prepare("UPDATE outbound_call_requests SET status='failed',last_error_code=?,updated_at=? WHERE id=? AND status IN ('pending','dialing','ringing','answered')")
+      .run(errorCode, new Date().toISOString(), id);
+  }
+
+  applyOutboundCallStatus(input: { id: string; status: Exclude<OutboundCallStatus, "pending" | "dialing">; twilioCallSid?: string }): OutboundCallRequest | undefined {
+    const current = this.getOutboundCallRequest(input.id);
+    if (!current || !validOutboundTransition(current.status, input.status)) return current;
+    if (input.twilioCallSid && current.twilioCallSid && input.twilioCallSid !== current.twilioCallSid) return current;
+    this.#database.prepare("UPDATE outbound_call_requests SET status=?,twilio_call_sid=COALESCE(twilio_call_sid,?),updated_at=? WHERE id=?")
+      .run(input.status, input.twilioCallSid ?? null, new Date().toISOString(), input.id);
+    return this.getOutboundCallRequest(input.id);
   }
 
   syncIdentityBinding(input: {

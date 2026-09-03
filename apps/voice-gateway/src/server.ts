@@ -51,6 +51,10 @@ import {
   TWILIO_MEDIA_STREAM_PATH,
 } from "./twilio/media-stream-url.js";
 import { registerTwilioVoiceWebhook } from "./twilio/voice-webhook.js";
+import { OutboundCallService, type TwilioCallsApi } from "./twilio/outbound-call-service.js";
+import { registerInternalOutboundCallTrigger } from "./twilio/outbound-trigger.js";
+import { registerOutboundStatusWebhook } from "./twilio/outbound-status-webhook.js";
+import { ProductionTwilioCallsApi } from "./twilio/twilio-calls-api.js";
 
 export interface VoiceGatewayOptions {
   sessions?: CallSessionRegistry;
@@ -66,6 +70,7 @@ export interface VoiceGatewayOptions {
   seniorEngagementClient?: SeniorEngagementCallStarter;
   followUpContextReader?: ConversationFollowUpReader;
   googleIdentityVerifier?: GoogleIdentityVerifier;
+  twilioCallsApi?: TwilioCallsApi;
 }
 
 export async function buildVoiceGateway(
@@ -124,7 +129,7 @@ export async function buildVoiceGateway(
   let ownedStore: AnalysisStore | undefined;
   let ownedStoreCipher: SensitiveDataCipher | undefined;
   let apiStore = options.analysisStore;
-  if ((config.familyApiToken || config.googleClientIds.length > 0 || config.testControl || config.identitySyncToken) && !apiStore) {
+  if ((config.familyApiToken || config.googleClientIds.length > 0 || config.testControl || config.identitySyncToken || config.outboundCalling) && !apiStore) {
     const databasePath = resolve(process.cwd(), config.databasePath);
     await mkdir(dirname(databasePath), { recursive: true });
     const cipher = new SensitiveDataCipher(config.storageSecurity);
@@ -145,6 +150,15 @@ export async function buildVoiceGateway(
     sessions,
     ...(apiStore ? { subjectResolver: apiStore } : {}),
   });
+  if (config.outboundCalling && apiStore) {
+    const outbound = new OutboundCallService({
+      store: apiStore, sessions,
+      twilio: options.twilioCallsApi ?? new ProductionTwilioCallsApi(config.outboundCalling.accountSid, config.twilioAuthToken),
+      config: { enabled: true, publicBaseUrl: config.publicBaseUrl, fromNumber: config.outboundCalling.fromNumber, maxConcurrent: config.outboundCalling.maxConcurrent, maxAttempts: config.outboundCalling.maxAttempts, timezone: config.outboundCalling.timezone, allowedStartHour: config.outboundCalling.allowedStartHour, allowedEndHour: config.outboundCalling.allowedEndHour },
+    });
+    await registerInternalOutboundCallTrigger(app, { token: config.outboundCalling.triggerToken, service: outbound });
+    await registerOutboundStatusWebhook(app, { config, store: apiStore });
+  }
 
   if (config.familyApiToken && apiStore) {
     await registerFamilyApi(app, { store: apiStore, apiToken: config.familyApiToken });

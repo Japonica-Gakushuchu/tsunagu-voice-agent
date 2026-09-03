@@ -121,6 +121,8 @@ const environmentSchema = z.object({
         && !url.hash;
     }, "must be an HTTPS origin without a path, query, or fragment"),
   TWILIO_AUTH_TOKEN: z.string().min(1),
+  TWILIO_ACCOUNT_SID: z.string().min(1).optional(),
+  TWILIO_FROM_NUMBER: e164PhoneNumber.optional(),
   TWILIO_ALLOWED_PHONE_NUMBERS: z.string().min(1),
   OPENAI_API_KEY: z.string().min(1),
   OPENAI_REALTIME_MODEL: z.string().min(1).default("gpt-realtime-2.1"),
@@ -241,6 +243,13 @@ const environmentSchema = z.object({
     (value) => value === "" ? undefined : value,
     z.string().min(32).optional(),
   ),
+  TSUNAGU_OUTBOUND_CALLING_ENABLED: z.enum(["true", "false"]).default("false"),
+  TSUNAGU_OUTBOUND_TRIGGER_TOKEN: z.preprocess((value) => value === "" ? undefined : value, z.string().min(32).optional()),
+  TSUNAGU_OUTBOUND_MAX_CONCURRENT: z.coerce.number().int().min(1).max(20).default(2),
+  TSUNAGU_OUTBOUND_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(3),
+  TSUNAGU_OUTBOUND_TIMEZONE: z.string().min(1).default("Asia/Tokyo"),
+  TSUNAGU_OUTBOUND_ALLOWED_START_HOUR: z.coerce.number().int().min(0).max(23).default(9),
+  TSUNAGU_OUTBOUND_ALLOWED_END_HOUR: z.coerce.number().int().min(1).max(24).default(20),
 }).superRefine((value, context) => {
   addStorageConfigurationIssues(value, context);
   if (value.TSUNAGU_TEST_CONTROL_ENABLED === "true") {
@@ -250,6 +259,12 @@ const environmentSchema = z.object({
     if (!value.TSUNAGU_TEST_CONTROL_TOKEN) {
       context.addIssue({ code: "custom", path: ["TSUNAGU_TEST_CONTROL_TOKEN"], message: "test controls require an API token" });
     }
+  }
+  if (value.TSUNAGU_OUTBOUND_CALLING_ENABLED === "true") {
+    for (const [key, configured] of [["TWILIO_ACCOUNT_SID", value.TWILIO_ACCOUNT_SID], ["TWILIO_FROM_NUMBER", value.TWILIO_FROM_NUMBER], ["TSUNAGU_OUTBOUND_TRIGGER_TOKEN", value.TSUNAGU_OUTBOUND_TRIGGER_TOKEN]] as const) {
+      if (!configured) context.addIssue({ code: "custom", path: [key], message: "required when outbound calling is enabled" });
+    }
+    if (value.TSUNAGU_OUTBOUND_ALLOWED_START_HOUR >= value.TSUNAGU_OUTBOUND_ALLOWED_END_HOUR) context.addIssue({ code: "custom", path: ["TSUNAGU_OUTBOUND_ALLOWED_START_HOUR"], message: "must be before the end hour" });
   }
   if (Boolean(value.TSUNAGU_DATA_API_URL) !== Boolean(value.TSUNAGU_DATA_API_KEY)) {
     context.addIssue({
@@ -368,6 +383,7 @@ export interface VoiceGatewayConfig {
   googleClientIds: readonly string[];
   testControl?: { apiToken: string };
   identitySyncToken?: string;
+  outboundCalling?: { accountSid: string; fromNumber: string; triggerToken: string; maxConcurrent: number; maxAttempts: number; timezone: string; allowedStartHour: number; allowedEndHour: number };
 }
 
 export class ConfigurationError extends Error {
@@ -539,6 +555,11 @@ export function loadVoiceGatewayConfig(
     ...(result.data.TSUNAGU_IDENTITY_SYNC_TOKEN
       ? { identitySyncToken: result.data.TSUNAGU_IDENTITY_SYNC_TOKEN }
       : {}),
+    ...(result.data.TSUNAGU_OUTBOUND_CALLING_ENABLED === "true" && result.data.TWILIO_ACCOUNT_SID && result.data.TWILIO_FROM_NUMBER && result.data.TSUNAGU_OUTBOUND_TRIGGER_TOKEN ? { outboundCalling: {
+      accountSid: result.data.TWILIO_ACCOUNT_SID, fromNumber: result.data.TWILIO_FROM_NUMBER, triggerToken: result.data.TSUNAGU_OUTBOUND_TRIGGER_TOKEN,
+      maxConcurrent: result.data.TSUNAGU_OUTBOUND_MAX_CONCURRENT, maxAttempts: result.data.TSUNAGU_OUTBOUND_MAX_ATTEMPTS,
+      timezone: result.data.TSUNAGU_OUTBOUND_TIMEZONE, allowedStartHour: result.data.TSUNAGU_OUTBOUND_ALLOWED_START_HOUR, allowedEndHour: result.data.TSUNAGU_OUTBOUND_ALLOWED_END_HOUR,
+    }} : {}),
     ...(result.data.TSUNAGU_OBSERVATION_API_URL
       && result.data.TSUNAGU_OBSERVATION_INGEST_KEY
       ? {
