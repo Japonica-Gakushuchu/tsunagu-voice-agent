@@ -22,6 +22,7 @@ export type OutboundCallRequest = {
   id: string; familyId: string; subjectId: string; status: OutboundCallStatus;
   attemptCount: number; maxAttempts: number; twilioCallSid: string | null;
 };
+export type PublicTrend = { category: "meal" | "sleep" | "outing" | "mood" | "activity"; period: "7d" | "30d"; familyCount: number; totalFamilyCount: number; share: number; generatedAt: string };
 
 function validOutboundTransition(from: OutboundCallStatus, to: Exclude<OutboundCallStatus, "pending" | "dialing">): boolean {
   return (from === "dialing" && ["ringing", "answered", "completed", "failed", "no_answer"].includes(to))
@@ -169,6 +170,7 @@ export class AnalysisStore {
         PRIMARY KEY(family_id, subject_person_id),
         FOREIGN KEY(family_id, subject_person_id) REFERENCES family_members(family_id, person_id) ON DELETE CASCADE
       );
+      CREATE TABLE IF NOT EXISTS public_trends (category TEXT NOT NULL,period TEXT NOT NULL,family_count INTEGER NOT NULL,total_family_count INTEGER NOT NULL,share REAL NOT NULL,generated_at TEXT NOT NULL,PRIMARY KEY(category,period));
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, CURRENT_TIMESTAMP);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, CURRENT_TIMESTAMP);
@@ -320,6 +322,28 @@ export class AnalysisStore {
     this.#database.prepare("UPDATE outbound_call_requests SET status=?,twilio_call_sid=COALESCE(twilio_call_sid,?),updated_at=? WHERE id=?")
       .run(input.status, input.twilioCallSid ?? null, new Date().toISOString(), input.id);
     return this.getOutboundCallRequest(input.id);
+  }
+
+  generatePublicTrends(now = new Date(), minimumFamilies = 10): PublicTrend[] {
+    const rows = this.#database.prepare(`SELECT a.call_id,a.analysis_json,a.analyzed_at,o.family_id FROM conversation_analyses a JOIN conversation_owners o ON o.conversation_id=a.call_id WHERE a.analyzed_at>=? AND a.analyzed_at<=?`)
+      .all(new Date(now.getTime() - 60 * 86_400_000).toISOString(), now.toISOString()) as Array<{ call_id: string; analysis_json: string; analyzed_at: string; family_id: string }>;
+    const categories = ["meal", "sleep", "outing", "mood", "activity"] as const; const output: PublicTrend[] = [];
+    for (const [period, days] of [["7d", 7], ["30d", 30]] as const) {
+      const start = new Date(now.getTime() - days * 86_400_000).toISOString(); const total = new Set<string>(); const counts = new Map<string, Set<string>>();
+      for (const row of rows) {
+        if (row.analyzed_at < start) continue;
+        const analysis = transcriptAnalysisSchema.parse(JSON.parse(this.#reveal("conversation_analyses", "analysis_json", row.call_id, row.analysis_json)));
+        total.add(row.family_id);
+        for (const category of categories) { const value = analysis.dailyState[category]; if (value.status !== "unknown" && value.summary && value.evidence.length) { const set = counts.get(category) ?? new Set<string>(); set.add(row.family_id); counts.set(category, set); } }
+      }
+      this.#database.prepare("DELETE FROM public_trends WHERE period=?").run(period);
+      for (const category of categories) { const familyCount = counts.get(category)?.size ?? 0; if (familyCount < minimumFamilies) continue; const trend = { category, period, familyCount, totalFamilyCount: total.size, share: total.size ? familyCount / total.size : 0, generatedAt: now.toISOString() }; output.push(trend); this.#database.prepare("INSERT INTO public_trends VALUES (?,?,?,?,?,?)").run(category, period, familyCount, total.size, trend.share, trend.generatedAt); }
+    }
+    return output;
+  }
+
+  listPublicTrends(period: "7d" | "30d"): PublicTrend[] {
+    return (this.#database.prepare("SELECT category,period,family_count,total_family_count,share,generated_at FROM public_trends WHERE period=? ORDER BY category").all(period) as Array<{ category: PublicTrend["category"]; period: PublicTrend["period"]; family_count: number; total_family_count: number; share: number; generated_at: string }>).map((row) => ({ category: row.category, period: row.period, familyCount: row.family_count, totalFamilyCount: row.total_family_count, share: row.share, generatedAt: row.generated_at }));
   }
 
   syncIdentityBinding(input: {

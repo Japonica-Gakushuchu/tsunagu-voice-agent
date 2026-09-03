@@ -31,6 +31,7 @@ import {
 } from "../family/family-care-settings-client.js";
 import type { SeniorEngagementCallStarter } from "../engagement/senior-engagement-client.js";
 import type { SafeLogger } from "../observability/safe-logger.js";
+import { evaluateAssistantOutputSafety } from "../safety/assistant-output-gate.js";
 import type {
   RealtimeProviderEvent,
   RealtimeProviderFactory,
@@ -107,6 +108,9 @@ export class TwilioOpenAiBridge {
   #markSequence = 0;
   #responseInProgress = false;
   #responseHasAudio = false;
+  #bufferedAssistantAudio: string[] = [];
+  #assistantAudioDone = false;
+  #assistantOutputApproved: boolean | undefined;
   #responseTerminal = false;
   #playbackCompleted = false;
   #playbackCompletionMark: string | undefined;
@@ -127,7 +131,6 @@ export class TwilioOpenAiBridge {
   #lastUserSpeechStoppedAtMs: number | undefined;
   #interruptions = 0;
   #twilioMediaReceivedCount = 0;
-  #twilioMediaSentCount = 0;
   readonly #twilioMediaSequenceNumbers = new Set<string>();
   #overlapDropLogged = false;
   #firstMediaTimer: NodeJS.Timeout | undefined;
@@ -612,10 +615,12 @@ export class TwilioOpenAiBridge {
         if (this.#responseInProgress) this.#logStall("D");
         this.#responseInProgress = true;
         this.#responseHasAudio = false;
+        this.#bufferedAssistantAudio = [];
+        this.#assistantAudioDone = false;
+        this.#assistantOutputApproved = undefined;
         this.#responseTerminal = false;
         this.#playbackCompleted = false;
         this.#playbackCompletionMark = undefined;
-        this.#twilioMediaSentCount = 0;
         this.#overlapDropLogged = false;
         if (this.#lifecycleState === "USER_SPEAKING") {
           this.#provider?.cancelResponse();
@@ -629,6 +634,10 @@ export class TwilioOpenAiBridge {
           return;
         }
         if (streamSid !== undefined) {
+          if (this.#dependencies.socket.readyState !== 1) {
+            this.#logStall("F");
+            return;
+          }
           if (this.#lastUserSpeechStoppedAtMs !== undefined) {
             this.#responseStartLatenciesMs.push(
               Math.max(0, Date.now() - this.#lastUserSpeechStoppedAtMs),
@@ -637,28 +646,26 @@ export class TwilioOpenAiBridge {
           }
           this.#responseInProgress = true;
           this.#responseHasAudio = true;
-          this.#twilioMediaSentCount += 1;
-          if (this.#twilioMediaSentCount === 1) {
-            this.#logTwilioEvent("twilio.media.sent");
+          if (this.#assistantOutputApproved) {
+            if (!this.#send(createTwilioMediaMessage(streamSid, event.payload))) this.#logStall("F");
+          } else if (this.#assistantOutputApproved === undefined) {
+            this.#bufferedAssistantAudio.push(event.payload);
           }
-          if (!this.#send(createTwilioMediaMessage(streamSid, event.payload))) {
-            this.#logStall("F");
-          }
-          this.#setStageDeadline("E", 30_000);
         }
         return;
       case "output_audio_done":
-        if (streamSid !== undefined && this.#responseHasAudio) {
-          this.#markSequence += 1;
-          const markName = `response-${this.#markSequence}`;
-          this.#playbackCompletionMark = markName;
-          if (this.#send(createTwilioMarkMessage(streamSid, markName))) {
-            this.#logTwilioEvent("twilio.mark.sent");
-          } else {
-            this.#logStall("F");
+        this.#assistantAudioDone = true;
+        if (streamSid !== undefined && this.#assistantOutputApproved === undefined && this.#bufferedAssistantAudio.length > 0) {
+          for (const payload of this.#bufferedAssistantAudio) {
+            if (!this.#send(createTwilioMediaMessage(streamSid, payload))) this.#logStall("F");
           }
-          this.#setStageDeadline("G", 30_000);
-        } else {
+          this.#bufferedAssistantAudio = [];
+          this.#assistantOutputApproved = true;
+        }
+        if (streamSid !== undefined && this.#responseHasAudio && this.#assistantOutputApproved) {
+          const markName = `response-${++this.#markSequence}`; this.#playbackCompletionMark = markName;
+          this.#send(createTwilioMarkMessage(streamSid, markName)); this.#setStageDeadline("G", 30_000);
+        } else if (!this.#responseHasAudio || this.#assistantOutputApproved === false) {
           this.#playbackCompleted = true;
           this.#completeTurnIfReady();
         }
@@ -721,6 +728,23 @@ export class TwilioOpenAiBridge {
         this.#appendUserTurnTranscriptSegment(event.text);
         return;
       case "assistant_transcript":
+        {
+          const safety = evaluateAssistantOutputSafety(event.text);
+          this.#assistantOutputApproved = safety.safe;
+          if (safety.safe && streamSid !== undefined) {
+            for (const payload of this.#bufferedAssistantAudio) {
+              if (!this.#send(createTwilioMediaMessage(streamSid, payload))) this.#logStall("F");
+            }
+            if (this.#assistantAudioDone && this.#bufferedAssistantAudio.length > 0) {
+              const markName = `response-${++this.#markSequence}`; this.#playbackCompletionMark = markName;
+              this.#send(createTwilioMarkMessage(streamSid, markName)); this.#setStageDeadline("G", 30_000);
+            }
+          } else if (!safety.safe) {
+            this.#dependencies.logger.error("assistant_output_blocked", { outputSafetyRule: safety.ruleId, ...(this.#session ? { callSessionId: this.#session.id } : {}) });
+            this.#provider?.cancelResponse(); this.#playbackCompleted = true;
+          }
+          this.#bufferedAssistantAudio = [];
+        }
         if (this.#activeResponsePurpose !== "backchannel") {
           this.#flushUserTurnTranscript();
           this.#appendTranscript("assistant", event.text);

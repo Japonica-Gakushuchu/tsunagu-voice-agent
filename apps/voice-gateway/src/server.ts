@@ -3,12 +3,14 @@ import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { z } from "zod";
 
 import type { CallCompletedV1 } from "../../../packages/contracts/src/call-completed-v1.js";
 import type { ConversationTranscriptReadyV1 } from "../../../packages/contracts/src/conversation-transcript-ready-v1.js";
 import type { ConversationUxMetricsV1 } from "../../../packages/contracts/src/conversation-ux-metrics-v1.js";
 import { getConversationPreset } from "../../../packages/conversation/src/tsunagu-conversation.js";
 import { AnalysisStore } from "./analysis/analysis-store.js";
+import { BrowserRealtimeBridge } from "./browser/browser-realtime-bridge.js";
 import type { ConversationFollowUpReader } from "./analysis/follow-up-context-reader.js";
 import { CallSessionRegistry } from "./call/session-registry.js";
 import type { VoiceGatewayConfig } from "./config.js";
@@ -190,6 +192,20 @@ export async function buildVoiceGateway(
   }
 
   app.get("/health", async () => ({ status: "ok" }));
+  app.get("/v1/trends", async (request, reply) => {
+    if (!apiStore) return reply.code(503).send({ error: "unavailable" });
+    const parsed = z.object({ period: z.enum(["7d", "30d"]).default("7d") }).safeParse(request.query); if (!parsed.success) return reply.code(400).send({ error: "invalid_request" });
+    apiStore.generatePublicTrends(new Date(), 10); return { data: apiStore.listPublicTrends(parsed.data.period) };
+  });
+  app.get("/v1/browser/realtime", { websocket: true, preValidation: async (request, reply) => {
+    const valid = validateDeviceAuthorization({ expectedToken: config.deviceAuthToken, authorization: request.headers.authorization, websocketProtocol: request.headers["sec-websocket-protocol"] });
+    if (!valid) return reply.code(401).send("Unauthorized");
+  } }, (socket) => {
+    const provider = providerFactory({ familyContext: [], followUpTopics: [], callSequenceNumber: 1 });
+    const bridge = new BrowserRealtimeBridge(socket, provider, config.maxCallDurationMs);
+    socket.on("message", (data) => bridge.handle(data.toString())); socket.on("close", () => bridge.close()); socket.on("error", () => bridge.close(1011));
+    void bridge.connect();
+  });
   app.get(
     DEVICE_MEDIA_STREAM_PATH,
     {
