@@ -7,6 +7,7 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { AnalysisStore } from "../../apps/voice-gateway/src/analysis/analysis-store.js";
+import { buildPersistedConversationSummary } from "../../apps/voice-gateway/src/analysis/persisted-conversation-summary.js";
 import {
   PersistentDeliveryOutbox,
   type DeliveryTransport,
@@ -90,7 +91,7 @@ describe("encrypted SQLite storage", () => {
     });
 
     expect(store.findByCallId("call-1", "family-1", "senior-1")?.transcript)
-      .toBe("秘密の会話本文");
+      .toBe(buildPersistedConversationSummary(analysis));
     expect(store.listPendingNotifications("family-1", "child-1", 10))
       .toHaveLength(2);
     expect(store.countUnprotectedSensitiveValues()).toBe(0);
@@ -106,9 +107,11 @@ describe("encrypted SQLite storage", () => {
       ...(raw.prepare("SELECT evidence_json AS value FROM memories").all() as { value: string }[]),
       ...(raw.prepare("SELECT payload_json AS value FROM family_notifications").all() as { value: string }[]),
     ].map((row) => row.value);
+    const transcriptRowCount = (raw.prepare("SELECT COUNT(*) count FROM transcripts").get() as { count: number }).count;
     raw.close();
 
-    expect(values.length).toBeGreaterThan(7);
+    expect(transcriptRowCount).toBe(0);
+    expect(values.length).toBeGreaterThan(6);
     expect(values.every((value) => value.startsWith("enc:v1:aes256gcm:")))
       .toBe(true);
     expect(values.join(" ")).not.toContain("秘密の会話本文");
@@ -243,7 +246,7 @@ describe("encrypted SQLite storage", () => {
       cipher: strictCipher,
     });
     expect(strict.findByCallId("legacy", "family-1", "senior-1")?.transcript)
-      .toBe("legacy private");
+      .toBe(buildPersistedConversationSummary(analysis));
     expect(strictOutbox.countUnprotectedPayloads()).toBe(0);
     await strictOutbox.stop();
     strict.close();

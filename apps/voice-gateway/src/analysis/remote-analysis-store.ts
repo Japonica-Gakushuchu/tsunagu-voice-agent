@@ -3,6 +3,7 @@ import { z } from "zod";
 import { transcriptAnalysisSchema, type TranscriptAnalysis } from "./analysis-schema.js";
 import type { AnalysisStorePort } from "./analysis-store-port.js";
 import type { StoredAnalysis } from "./analysis-store.js";
+import { buildPersistedConversationSummary } from "./persisted-conversation-summary.js";
 
 const responseSchema = z.object({
   items: z.array(z.object({
@@ -79,7 +80,9 @@ export class RemoteAnalysisStore implements AnalysisStorePort {
           call_id: input.callId,
           family_id: input.familyId,
           person_id: input.subjectId,
-          transcript: input.transcript,
+          // Keep the legacy field name during the rolling deployment, but never
+          // send or persist the full transcript after analysis has completed.
+          transcript: buildPersistedConversationSummary(input.analysis),
           analysis: input.analysis,
           analyzed_at: input.analysis.analysisMetadata.analyzedAt,
         }),

@@ -231,7 +231,7 @@ Persistent Disk付きサービスは1インスタンスに限定され、デプ�
 
 ### 4. SQLiteの暗号化と保存期限
 
-`transcripts`、解析JSON、状態・Baseline・Memory、家族通知、配信Outboxのpayloadは、保存前にAES-256-GCMでapplication-level暗号化します。暗号文にはversionとkey識別子を持たせ、nonceを毎回生成し、保存位置をAADへ結び付けるため、改ざん・別行への入れ替え・誤ったkeyは読取時に拒否されます。鍵は`DATA_ENCRYPTION_KEY`からだけ読み、ログやDBには保存しません。本番では鍵や保存日数がない状態、またはplaintext許可を指定した状態で起動できません。
+分析後の短い会話要約、解析JSON、状態・Baseline・Memory、家族通知、配信Outboxのpayloadは、保存前にAES-256-GCMでapplication-level暗号化します。会話全文は分析中だけ扱い、新規にDBへ保存しません。暗号文にはversionとkey識別子を持たせ、nonceを毎回生成し、保存位置をAADへ結び付けるため、改ざん・別行への入れ替え・誤ったkeyは読取時に拒否されます。鍵は`DATA_ENCRYPTION_KEY`からだけ読み、ログやDBには保存しません。本番では鍵や保存日数がない状態、またはplaintext許可を指定した状態で起動できません。
 
 起動時と設定した間隔ごとに保存期限を確認し、期限を過ぎた会話はTranscriptと全派生データをcascade削除します。未配信の家族通知がある会話と、`pending`の配信Outboxは削除しません。期限を過ぎた`dead_letter`だけを削除し、一般ログへは削除件数と保護件数だけを出します。既存plaintext DBの停止・backup・移行、key生成、障害復旧は[暗号化・保存期限Runbook](docs/data-protection-runbook.md)に従ってください。
 

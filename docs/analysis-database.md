@@ -53,7 +53,8 @@ TSUNAGU_PARTICIPANT_MAP_JSON={"+815000000001":{"family_id":"<family UUID>","pers
 | `persons` / `family_members` | 高齢者・子供それぞれのopaque IDと役割 | 認可に使用 |
 | `conversation_owners` | 会話と家族・高齢者本人の対応 | 公開しない |
 | `conversations` | 通話ID、対象者のopaque ID、状態、解析日時 | IDのみ通知に含む |
-| `transcripts` | 暗号化した会話全文 | 公開しない |
+| `transcripts` | 新規保存しない（旧データとの互換用テーブル） | 公開しない |
+| `conversation_analyses.transcript` | 互換用の列名。分析後の短い要約のみを暗号化して保存 | 公開しない |
 | `conversation_analyses` | 暗号化したスキーマ検証済み解析JSON | 公開しない |
 | `daily_states` | 暗号化した当日の状態 | 通知候補へ変換した内容のみ |
 | `baselines` | 暗号化した履歴件数と変化シグナル | 通知候補へ変換した内容のみ |

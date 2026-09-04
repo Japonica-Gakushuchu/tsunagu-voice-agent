@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AnalysisStore } from "../../apps/voice-gateway/src/analysis/analysis-store.js";
 import { createAnalysisFixture } from "../helpers/analysis-fixture.js";
 import { createPlaintextTestCipher } from "../helpers/test-cipher.js";
+import { buildPersistedConversationSummary } from "../../apps/voice-gateway/src/analysis/persisted-conversation-summary.js";
 
 describe("AnalysisStore identity isolation", () => {
   const identity = { familyId: "family-1", subjectId: "senior-1" };
@@ -23,7 +24,8 @@ describe("AnalysisStore identity isolation", () => {
     const updated = await analysisAt("2026-08-30T10:00:00.000Z");
     store.save({ ...identity, callId: "call-1", transcript: "first", analysis: first });
     store.save({ ...identity, callId: "call-1", transcript: "updated", analysis: updated });
-    expect(store.findByCallId("call-1", "family-1", "senior-1")?.transcript).toBe("updated");
+    expect(store.findByCallId("call-1", "family-1", "senior-1")?.transcript)
+      .toBe(buildPersistedConversationSummary(updated));
     expect(store.findByCallId("call-1", "family-1", "another-person")).toBeUndefined();
   });
 

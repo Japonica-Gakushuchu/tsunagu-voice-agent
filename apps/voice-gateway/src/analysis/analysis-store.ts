@@ -3,11 +3,13 @@ import Database from "better-sqlite3";
 import type { FamilyNotificationV1 } from "../../../../packages/contracts/src/family-notification-v1.js";
 import type { TranscriptAnalysis } from "./analysis-schema.js";
 import { transcriptAnalysisSchema } from "./analysis-schema.js";
+import { buildPersistedConversationSummary } from "./persisted-conversation-summary.js";
 import { SensitiveDataIntegrityError } from "../security/sensitive-data-cipher.js";
 import type { SensitiveDataCipher } from "../security/sensitive-data-cipher.js";
 
 type AnalysisRow = { call_id: string; transcript: string; analysis_json: string; analyzed_at: string };
 type NotificationRow = { event_id: string; subject_id: string; conversation_id: string; event_type: string; payload_json: string; status: string; created_at: string; delivered_at: string | null };
+/** `transcript` is a legacy wire/storage name; its value is a minimized summary. */
 export type StoredAnalysis = { callId: string; transcript: string; analysis: TranscriptAnalysis; analyzedAt: string };
 export type FamilyNotification = FamilyNotificationV1;
 export type FamilyRole = "senior" | "child";
@@ -363,6 +365,7 @@ export class AnalysisStore {
 
   save(input: { callId: string; familyId: string; subjectId: string; transcript: string; analysis: TranscriptAnalysis }): void {
     const analysis = transcriptAnalysisSchema.parse(input.analysis);
+    const persistedSummary = buildPersistedConversationSummary(analysis);
     this.#database.transaction(() => {
       const subject = this.#database.prepare("SELECT role FROM family_members WHERE family_id=? AND person_id=?").get(input.familyId, input.subjectId) as { role: string } | undefined;
       if (subject?.role !== "senior") throw new Error("conversation subject must be the senior member of the family");
@@ -370,14 +373,11 @@ export class AnalysisStore {
         ON CONFLICT(id) DO UPDATE SET subject_id=excluded.subject_id,status=excluded.status,analyzed_at=excluded.analyzed_at,updated_at=CURRENT_TIMESTAMP`).run({ id: input.callId, subjectId: input.subjectId, status: analysis.status, analyzedAt: analysis.analysisMetadata.analyzedAt });
       this.#database.prepare(`INSERT INTO conversation_owners(conversation_id,family_id,subject_person_id) VALUES (?,?,?)
         ON CONFLICT(conversation_id) DO UPDATE SET family_id=excluded.family_id,subject_person_id=excluded.subject_person_id`).run(input.callId, input.familyId, input.subjectId);
-      this.#database.prepare(`INSERT INTO transcripts(conversation_id,content) VALUES (?,?) ON CONFLICT(conversation_id) DO UPDATE SET content=excluded.content`).run(
-        input.callId,
-        this.#protect("transcripts", "content", input.callId, input.transcript),
-      );
+      this.#database.prepare("DELETE FROM transcripts WHERE conversation_id=?").run(input.callId);
       this.#database.prepare(`INSERT INTO conversation_analyses(call_id,transcript,analysis_json,analyzed_at) VALUES (@callId,@transcript,@json,@analyzedAt)
         ON CONFLICT(call_id) DO UPDATE SET transcript=excluded.transcript,analysis_json=excluded.analysis_json,analyzed_at=excluded.analyzed_at,updated_at=CURRENT_TIMESTAMP`).run({
         callId: input.callId,
-        transcript: this.#protect("conversation_analyses", "transcript", input.callId, input.transcript),
+        transcript: this.#protect("conversation_analyses", "transcript", input.callId, persistedSummary),
         json: this.#protect("conversation_analyses", "analysis_json", input.callId, JSON.stringify(analysis)),
         analyzedAt: analysis.analysisMetadata.analyzedAt,
       });
