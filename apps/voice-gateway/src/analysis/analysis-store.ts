@@ -400,7 +400,7 @@ export class AnalysisStore {
           evidenceJson: this.#protect("memories", "evidence_json", memoryId, JSON.stringify(note.evidence)),
         });
       }
-      this.#enqueueNotifications(input.callId, input.subjectId, analysis);
+      this.#enqueueNotifications(input.callId, input.subjectId, analysis, input.transcript);
     })();
   }
 
@@ -411,7 +411,8 @@ export class AnalysisStore {
     );
   }
 
-  #enqueueNotifications(conversationId: string, subjectId: string, analysis: TranscriptAnalysis): void {
+  #enqueueNotifications(conversationId: string, subjectId: string, analysis: TranscriptAnalysis, transcript: string): void {
+    if (/(?:家族|息子|娘|子ども|子供|誰にも)?(?:に(?:は|も)?)?(?:言わ|話さ|伝え|知らせ|共有し)(?:ないで|んといて|ないでね|ないでください)|(?:内緒|秘密)(?:にして|にしといて|でお願い)/u.test(transcript.normalize("NFKC"))) return;
     const candidates: Record<string, unknown>[] = [
       ...analysis.shareCandidates.map((item) => ({ kind: "share_candidate", ...item })),
       ...analysis.conversationNotes.filter((item) => item.sharingScope === "family_candidate").map((item) => ({ kind: "memory_candidate", category: item.category, summary: item.summary, approvalRequired: item.approvalRequired })),

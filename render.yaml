@@ -73,3 +73,5 @@ services:
         sync: false
       - key: TSUNAGU_IDENTITY_SYNC_TOKEN
         sync: false
+      - key: DEVICE_AUTH_TOKEN
+        sync: false

@@ -85,4 +85,10 @@ describe("post-call analysis and family projection", () => {
       ai_insight: "問題なし", family_summary: "問題なし",
     }).success).toBe(false);
   });
+
+  it("suppresses sharing when the senior explicitly asks for secrecy", () => {
+    const meal = { mention_status: "mentioned" as const, assessment: "no_issue" as const, observation: "食事した", confidence: 0.9, evidence: [{ speaker: "user" as const, text: "食事したけど家族には言わないで" }], privacy: { sharing_scope: "family_candidate" as const, sensitivity: "normal" as const, approval_required: true as const } };
+    const analysis = postCallAnalysisV1Schema.parse({ schema_version: "post_call_analysis.v1", meal, sleep: notMentioned, outing: notMentioned, mood: notMentioned });
+    expect(createFamilyProjection(analysis, new Set(["meal"])).overall_status).toBe("insufficient_information");
+  });
 });

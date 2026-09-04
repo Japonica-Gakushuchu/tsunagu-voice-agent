@@ -43,6 +43,7 @@ export type SafeLogEvent =
   | "senior_engagement_metrics_failed"
   | "outbound_call_suppressed"
   | "assistant_output_blocked"
+  | "realtime_safety_alert"
   | "delivery_outbox_queued"
   | "delivery_outbox_retry_succeeded"
   | "delivery_outbox_retry_failed"
@@ -131,6 +132,7 @@ export interface SafeLogFields {
   deletedDeadLetterCount?: number;
   protectedPendingCount?: number;
   outputSafetyRule?: string;
+  safetyCategory?: "fall_or_injury" | "chest_pain_or_breathing_complaint" | "explicit_help_request" | "self_harm_or_suicide";
   outcome?: "completed" | "failed" | "incomplete";
   providerErrorType?: RealtimeProviderErrorType;
   providerErrorCode?: RealtimeProviderErrorCode;

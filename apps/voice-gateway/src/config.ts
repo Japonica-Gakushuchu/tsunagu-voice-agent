@@ -243,6 +243,7 @@ const environmentSchema = z.object({
     (value) => value === "" ? undefined : value,
     z.string().min(32).optional(),
   ),
+  SYSTEM_ERROR_AUDIO_PATH: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).optional()),
   TSUNAGU_OUTBOUND_CALLING_ENABLED: z.enum(["true", "false"]).default("false"),
   TSUNAGU_OUTBOUND_TRIGGER_TOKEN: z.preprocess((value) => value === "" ? undefined : value, z.string().min(32).optional()),
   TSUNAGU_OUTBOUND_MAX_CONCURRENT: z.coerce.number().int().min(1).max(20).default(2),
@@ -380,6 +381,7 @@ export interface VoiceGatewayConfig {
   };
   familyApiToken?: string;
   deviceAuthToken?: string;
+  systemErrorAudioPath?: string;
   googleClientIds: readonly string[];
   testControl?: { apiToken: string };
   identitySyncToken?: string;
@@ -555,6 +557,7 @@ export function loadVoiceGatewayConfig(
     ...(result.data.TSUNAGU_IDENTITY_SYNC_TOKEN
       ? { identitySyncToken: result.data.TSUNAGU_IDENTITY_SYNC_TOKEN }
       : {}),
+    ...(result.data.SYSTEM_ERROR_AUDIO_PATH ? { systemErrorAudioPath: result.data.SYSTEM_ERROR_AUDIO_PATH } : {}),
     ...(result.data.TSUNAGU_OUTBOUND_CALLING_ENABLED === "true" && result.data.TWILIO_ACCOUNT_SID && result.data.TWILIO_FROM_NUMBER && result.data.TSUNAGU_OUTBOUND_TRIGGER_TOKEN ? { outboundCalling: {
       accountSid: result.data.TWILIO_ACCOUNT_SID, fromNumber: result.data.TWILIO_FROM_NUMBER, triggerToken: result.data.TSUNAGU_OUTBOUND_TRIGGER_TOKEN,
       maxConcurrent: result.data.TSUNAGU_OUTBOUND_MAX_CONCURRENT, maxAttempts: result.data.TSUNAGU_OUTBOUND_MAX_ATTEMPTS,

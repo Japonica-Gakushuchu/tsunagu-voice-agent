@@ -32,6 +32,7 @@ import {
 import type { SeniorEngagementCallStarter } from "../engagement/senior-engagement-client.js";
 import type { SafeLogger } from "../observability/safe-logger.js";
 import { evaluateAssistantOutputSafety } from "../safety/assistant-output-gate.js";
+import { detectUserEmergency, type RealtimeSafetyCategory } from "../safety/user-emergency-detector.js";
 import type {
   RealtimeProviderEvent,
   RealtimeProviderFactory,
@@ -68,6 +69,8 @@ export interface TwilioOpenAiBridgeDependencies {
   onCompleted(event: CallCompletedV1): void;
   onTranscriptReady(event: ConversationTranscriptReadyV1): void;
   onUxMetrics?(event: ConversationUxMetricsV1): void;
+  onRealtimeSafetyAlert?(event: { callSessionId: string; category: RealtimeSafetyCategory }): void;
+  systemErrorAudioBase64?: string;
 }
 
 type ConversationLifecycleState =
@@ -724,6 +727,10 @@ export class TwilioOpenAiBridge {
         this.#scheduleUserTurnPauseActions();
         return;
       case "user_transcript":
+        for (const category of detectUserEmergency(event.text)) {
+          this.#dependencies.logger.error("realtime_safety_alert", { ...(this.#session ? { callSessionId: this.#session.id } : {}), safetyCategory: category });
+          if (this.#session) this.#dependencies.onRealtimeSafetyAlert?.({ callSessionId: this.#session.id, category });
+        }
         this.#conversationGoals.observeUserTranscript(event.text);
         this.#appendUserTurnTranscriptSegment(event.text);
         return;
@@ -777,12 +784,14 @@ export class TwilioOpenAiBridge {
             ? {}
             : { providerErrorParam: event.errorParam }),
         });
-        this.#dependencies.socket.close(1011, "realtime unavailable");
+        if (streamSid && this.#dependencies.systemErrorAudioBase64) { this.#send(createTwilioClearMessage(streamSid)); this.#send(createTwilioMediaMessage(streamSid, this.#dependencies.systemErrorAudioBase64)); }
+        this.#dependencies.socket.close(1011, "service unavailable");
         this.#finish("failed", "realtime_provider_error");
         return;
       case "provider_disconnected":
         this.#logStall("H", "openai_realtime");
-        this.#dependencies.socket.close(1011, "realtime unavailable");
+        if (streamSid && this.#dependencies.systemErrorAudioBase64) { this.#send(createTwilioClearMessage(streamSid)); this.#send(createTwilioMediaMessage(streamSid, this.#dependencies.systemErrorAudioBase64)); }
+        this.#dependencies.socket.close(1011, "service unavailable");
         this.#finish("failed", "realtime_provider_error");
     }
   }

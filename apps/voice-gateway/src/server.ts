@@ -1,7 +1,7 @@
 import formbody from "@fastify/formbody";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 
@@ -11,6 +11,7 @@ import type { ConversationUxMetricsV1 } from "../../../packages/contracts/src/co
 import { getConversationPreset } from "../../../packages/conversation/src/tsunagu-conversation.js";
 import { AnalysisStore } from "./analysis/analysis-store.js";
 import { BrowserRealtimeBridge } from "./browser/browser-realtime-bridge.js";
+import { createBrowserVoicePage } from "./browser/browser-page.js";
 import type { ConversationFollowUpReader } from "./analysis/follow-up-context-reader.js";
 import { CallSessionRegistry } from "./call/session-registry.js";
 import type { VoiceGatewayConfig } from "./config.js";
@@ -89,6 +90,7 @@ export async function buildVoiceGateway(
   const evaluationArtifactWriter = config.writeEvaluationArtifacts
     ? new EvaluationArtifactWriter(config.evaluationArtifactDirectory)
     : undefined;
+  const systemErrorAudioBase64 = config.systemErrorAudioPath ? (await readFile(resolve(process.cwd(), config.systemErrorAudioPath))).toString("base64") : undefined;
   const providerFactory =
     options.providerFactory ??
     ((initialization) => {
@@ -192,6 +194,7 @@ export async function buildVoiceGateway(
   }
 
   app.get("/health", async () => ({ status: "ok" }));
+  app.get("/browser", async (_request, reply) => reply.type("text/html; charset=utf-8").header("content-security-policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; media-src 'self'").send(createBrowserVoicePage()));
   app.get("/v1/trends", async (request, reply) => {
     if (!apiStore) return reply.code(503).send({ error: "unavailable" });
     const parsed = z.object({ period: z.enum(["7d", "30d"]).default("7d") }).safeParse(request.query); if (!parsed.success) return reply.code(400).send({ error: "invalid_request" });
@@ -287,6 +290,7 @@ export async function buildVoiceGateway(
         closingCueMs: conversationPreset.closingCueMs,
         maxCallDurationMs: config.maxCallDurationMs,
         onCompleted: options.onCallCompleted ?? (() => undefined),
+        ...(systemErrorAudioBase64 ? { systemErrorAudioBase64 } : {}),
         onTranscriptReady: (event) => {
           if (evaluationArtifactWriter !== undefined) {
             try {
