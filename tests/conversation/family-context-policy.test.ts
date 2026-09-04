@@ -85,11 +85,11 @@ describe("Family Context conversation policy", () => {
   it("prioritizes Personal Memory and the user's current account over Family Context", () => {
     const prompt = buildPrompt(["水泳大会は土曜日です"]);
 
-    expect(prompt.indexOf("6. Personal Memory")).toBeLessThan(
-      prompt.indexOf("7. Family Context"),
+    expect(prompt.indexOf("5. Personal Memory")).toBeLessThan(
+      prompt.indexOf("6. Family Context"),
     );
-    expect(prompt.indexOf("7. Family Context")).toBeLessThan(
-      prompt.indexOf("8. Life Context Observation Goals"),
+    expect(prompt.indexOf("6. Family Context")).toBeLessThan(
+      prompt.indexOf("7. Life Context Observation Goals"),
     );
     expect(prompt).toContain("Personal Memoryと現在の話題を優先");
     expect(prompt).toContain("食い違う場合はUserの発言を優先");

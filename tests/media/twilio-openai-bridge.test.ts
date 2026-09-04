@@ -190,7 +190,7 @@ describe("TwilioOpenAiBridge", () => {
         conversationId: session.id,
         initiatedBy: "user",
         introPolicyVersion: "family_supported_ai_v1",
-        conversationPolicyVersion: "senior_conversation_v5",
+        conversationPolicyVersion: "senior_conversation_v6",
       }),
     );
     bridge.handleSocketClosed();

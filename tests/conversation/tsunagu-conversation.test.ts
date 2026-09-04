@@ -18,7 +18,6 @@ describe("Tsunagu Prompt v1", () => {
     for (const section of [
       "# Role & Objective",
       "# Personality & Tone",
-      "# Participant Verification",
       "# Response Shape",
       "# User Context",
       "# Conversation Goals",
@@ -45,10 +44,10 @@ describe("Tsunagu Prompt v1", () => {
     expect(prompt).toContain("ご家族からお願いされているAIのMIMORIA");
     expect(prompt).toContain("曖昧にごまかさず");
     expect(prompt).toContain("AIじゃありません");
-    expect(prompt).toContain("みつこさんご本人ですか");
-    expect(prompt).toContain("明確に肯定するまでは未確認");
-    expect(prompt).toContain("健康・生活情報、家族から聞いた内容を一切話さない");
-    expect(prompt).toContain("本人への取り次ぎや個人情報の聞き出しを求めない");
+    expect(prompt).not.toContain("みつこさんご本人ですか");
+    expect(prompt).toContain("名前や本人確認を尋ねず");
+    expect(prompt).not.toContain("間違い電話");
+    expect(prompt).not.toContain("本人への取り次ぎや個人情報の聞き出しを求めない");
   });
 
   it("adds family context as lower-priority background data without impersonation", () => {
@@ -76,14 +75,14 @@ describe("Tsunagu Prompt v1", () => {
       /現在の話題(?:と自然な意味的つながりがある場合だけ使う|に自然に関連する場合だけ利用する)/,
     );
     expect(prompt).toContain("# Current Priority Rules");
-    expect(prompt.indexOf("2. Userが今話している内容")).toBeLessThan(
-      prompt.indexOf("6. Personal Memory"),
+    expect(prompt.indexOf("1. Userが今話している内容")).toBeLessThan(
+      prompt.indexOf("5. Personal Memory"),
     );
-    expect(prompt.indexOf("6. Personal Memory")).toBeLessThan(
-      prompt.indexOf("7. Family Context"),
+    expect(prompt.indexOf("5. Personal Memory")).toBeLessThan(
+      prompt.indexOf("6. Family Context"),
     );
-    expect(prompt.indexOf("7. Family Context")).toBeLessThan(
-      prompt.indexOf("8. Life Context Observation Goals"),
+    expect(prompt.indexOf("6. Family Context")).toBeLessThan(
+      prompt.indexOf("7. Life Context Observation Goals"),
     );
     expect(prompt).toMatch(/家族(?:本人)?になりすまさ(?:ず|ない)/);
     expect(prompt).not.toContain("Family Contextを必ず使う");
@@ -111,8 +110,8 @@ describe("Tsunagu Prompt v1", () => {
     expect(prompt).toContain("食事量が戻ったか聞く");
     expect(prompt).toContain("庭のトマトについて聞く");
     expect(prompt).toContain("highやrequiredでも、Userの現在の話題を中断");
-    expect(prompt.indexOf("2. Userが今話している内容")).toBeLessThan(
-      prompt.indexOf("5. Previous Analysis Follow-up Topics"),
+    expect(prompt.indexOf("1. Userが今話している内容")).toBeLessThan(
+      prompt.indexOf("4. Previous Analysis Follow-up Topics"),
     );
   });
 

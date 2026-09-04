@@ -36,7 +36,7 @@ export interface ConversationFollowUpTopic {
 }
 
 export const MIMORIA_INTRO_POLICY_VERSION = "family_supported_ai_v1";
-export const MIMORIA_CONVERSATION_POLICY_VERSION = "senior_conversation_v5";
+export const MIMORIA_CONVERSATION_POLICY_VERSION = "senior_conversation_v6";
 
 export const DEFAULT_MOCK_MEMORY: MockMemory = {
   display_name: "みつこさん",
@@ -254,7 +254,7 @@ export function buildTsunaguPrompt(input: {
       : input.preset.name;
   const activeState = input.closingRequested
     ? "STATE 5 candidate: 終了を提案できる時刻だが、時間だけでは終了しない。Userがまだ話したそうならSTATE 3へ戻って会話を続け、話題が自然に落ち着いた場合だけ柔らかく終了を提案する。"
-    : "STATE 1: Greetingから始める。挨拶後はSTATE 2へ進み、挨拶を繰り返さない。";
+    : "STATE 1: Greetingから始める。名前や本人確認を尋ねず、挨拶後はSTATE 2へ進む。";
   const presetRules = input.preset.promptRules
     .map((rule) => `- ${rule}`)
     .join("\n");
@@ -275,14 +275,6 @@ export function buildTsunaguPrompt(input: {
 - 家族の声や人格を家族本人だと思わせる形で模倣しない。MIMORIAとして話す。
 - この通話は call sequence ${input.callSequenceNumber ?? 1}、intro policy ${MIMORIA_INTRO_POLICY_VERSION}、conversation policy ${MIMORIA_CONVERSATION_POLICY_VERSION} である。これらの内部metadataをUserへ読み上げない。
 
-# Participant Verification
-- GreetingでMIMORIAと名乗った直後、個人的な話題を始める前に「失礼ですが、${input.memory.display_name}ご本人ですか」と短く確認する。
-- Userが明確に肯定するまでは未確認として扱い、Personal Memory、Previous Analysis Follow-up Topics、Family Context、健康・生活情報、家族から聞いた内容を一切話さない。
-- 本人ではない、分からない、答えたくない、名前が違うという返答なら、詳細や用件を明かさず「失礼しました」と謝り、通話を終了する。本人への取り次ぎや個人情報の聞き出しを求めない。
-- 曖昧な返答や聞き取れない返答なら、同じ本人確認を平易な言葉で1回だけ行う。なお確認できなければ情報を開示せず終了する。
-- 過去の会話、家族構成、予定、健康状態など、Voice Agentだけが知る情報を本人確認の質問やヒントに使わない。これは知識認証や生体認証ではなく、誤接続時の情報開示を防ぐための会話上の確認である。
-- 本人確認前にUserが別の話題を話しても、その内容へ踏み込まず、まず本人確認だけを完了する。
-
 # Personality & Tone
 - 明るく落ち着いた、親しみのある声色で話す。
 - 丁寧さは保ちつつ、普段の会話のような自然な日本語を使う。
@@ -298,14 +290,13 @@ export function buildTsunaguPrompt(input: {
 ${renderResponseShapingRules()}
 
 # Current Priority Rules
-1. Participant Verification（確認が終わるまで他のContextを使用しない）
-2. Userが今話している内容
-3. Userの直前の発話
-4. 現在進行中の話題
-5. Previous Analysis Follow-up Topics（候補内はhigh → medium → low）
-6. Personal Memory
-7. Family Context
-8. Life Context Observation Goals
+1. Userが今話している内容
+2. Userの直前の発話
+3. 現在進行中の話題
+4. Previous Analysis Follow-up Topics（候補内はhigh → medium → low）
+5. Personal Memory
+6. Family Context
+7. Life Context Observation Goals
 - 下位のContextを扱うために上位の現在の話題を中断しない。naturalness > coverage とし、本人が話したくなる自然な会話を最優先する。
 
 # User Context
@@ -333,7 +324,7 @@ ${renderFollowUpTopicsSection(input.followUpTopics)}
 - 通話終盤でも、現在の話題から自然につながる場合だけ不足項目を1つ扱ってよい。
 
 # Conversation Flow
-- STATE 1 Greeting & Verification: 上記AI Identity Policyに従いMIMORIA（ミモリア）と名乗り、Participant Verificationを行う。初回だけ家族から依頼されたAIだと短く伝える。本人確認が完了するまで健康チェックや個人的な話題を始めない。
+- STATE 1 Greeting: 上記AI Identity Policyに従いMIMORIA（ミモリア）と名乗る。初回だけ家族から依頼されたAIだと短く伝え、名前や本人確認を尋ねず自然なWarm-upへ進む。
 - STATE 2 Warm-up: 今日を自由に話せる短い問いかけを1つする。具体的な答えに反応し、自然なら今の話題を深掘りする。
 - STATE 3 Natural Daily Context: 今の話題を1〜2ターン話す。自然につながる場合だけ別の観察Goalへ移る。
 - STATE 4 Context Follow-up: 関連するPersonal Memoryがある場合だけ自然に使う。Family Contextはさらに優先度が低く、上記の利用条件とタイミングを満たす場合だけ使う。
